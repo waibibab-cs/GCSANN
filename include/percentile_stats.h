@@ -78,6 +78,38 @@ struct QueryStats
 
     // NOTE: cpu_us field is reused to track actual CPU processing time
     // It accumulates time from cached_processing + uncached_processing loops
+
+    // UMANN two-stage profiling. Wall time is the elapsed query time in each
+    // phase. CPU time is accumulated from CPU work blocks even when I/O is in
+    // flight. io_flight_us is the submit-to-completion wall time per I/O batch,
+    // so CPU + I/O may exceed wall time when they overlap.
+    float approach_wall_us = 0;
+    float approach_cpu_us = 0;
+    float approach_io_us = 0;
+    float approach_io_submit_us = 0;
+    float approach_io_wait_us = 0;
+    float approach_io_flight_us = 0;
+    float approach_tail_io_us = 0;
+    float approach_overlap_est_us = 0;
+
+    float convergence_wall_us = 0;
+    float convergence_cpu_us = 0;
+    float convergence_io_us = 0;
+    float convergence_io_submit_us = 0;
+    float convergence_io_wait_us = 0;
+    float convergence_io_flight_us = 0;
+    float convergence_tail_io_us = 0;
+    float convergence_overlap_est_us = 0;
+
+    float cleanup_us = 0;
+    unsigned approach_hops = 0;
+    unsigned convergence_hops = 0;
+    unsigned approach_ios = 0;
+    unsigned convergence_ios = 0;
+    unsigned approach_cache_hits = 0;
+    unsigned convergence_cache_hits = 0;
+    unsigned convergence_started = 0;
+    unsigned convergence_trigger_hop = 0;
 };
 
 template <typename T>

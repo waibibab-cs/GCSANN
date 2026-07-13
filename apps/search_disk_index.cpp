@@ -528,7 +528,8 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       const uint32_t stable_rank_threshold = 10,
                       const float beamwidth_spike_ratio = 0.5f,
                       const float beam_decay_ratio = 0.9f,
-                      const std::string &cache_order_file = "")
+                      const std::string &cache_order_file = "",
+                      const std::string &phase_profile_output = "")
 {
     diskann::cout << "Search parameters: #threads: " << num_threads;
     if (search_io_limit == std::numeric_limits<uint32_t>::max())
@@ -791,6 +792,50 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", Tail_IO=" << mean_tail_io_us
                       << ", CPU_overlap_with_IO=" << mean_cpu_overlap_us
                       << ", Total_CPU=" << mean_total_cpu_us << std::endl;
+        auto mean_approach_wall_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_wall_us; });
+        auto mean_approach_cpu_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_cpu_us; });
+        auto mean_approach_io_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_io_us; });
+        auto mean_approach_overlap_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_overlap_est_us; });
+        auto mean_approach_hops = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_hops; });
+        auto mean_approach_ios = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_ios; });
+
+        auto mean_convergence_wall_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_wall_us; });
+        auto mean_convergence_cpu_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_cpu_us; });
+        auto mean_convergence_io_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_io_us; });
+        auto mean_convergence_overlap_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_overlap_est_us; });
+        auto mean_convergence_hops = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_hops; });
+        auto mean_convergence_ios = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_ios; });
+        auto mean_convergence_started = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_started; });
+        auto mean_cleanup_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.cleanup_us; });
+
+        diskann::cout << "  UMANN phase breakdown (us): Approach wall=" << std::fixed << std::setprecision(1)
+                      << mean_approach_wall_us << ", cpu_no_overlap=" << mean_approach_cpu_us
+                      << ", io_no_overlap=" << mean_approach_io_us
+                      << ", overlap_est=" << mean_approach_overlap_us
+                      << ", hops=" << mean_approach_hops
+                      << ", ios=" << mean_approach_ios << std::endl;
+        diskann::cout << "  UMANN phase breakdown (us): Convergence wall=" << std::fixed << std::setprecision(1)
+                      << mean_convergence_wall_us << ", cpu_no_overlap=" << mean_convergence_cpu_us
+                      << ", io_no_overlap=" << mean_convergence_io_us
+                      << ", overlap_est=" << mean_convergence_overlap_us
+                      << ", hops=" << mean_convergence_hops
+                      << ", ios=" << mean_convergence_ios
+                      << ", started_ratio=" << (100.0 * mean_convergence_started)
+                      << "%, cleanup=" << mean_cleanup_us << std::endl;
         auto mean_non_hub_requested = diskann::get_mean_stats<uint32_t>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.n_non_hub_requested; });
         auto mean_useful_ios = diskann::get_mean_stats<uint32_t>(
@@ -802,6 +847,46 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", NonHub_requested=" << mean_non_hub_requested
                       << ", Avg_nodes/hop=" << (mean_hops > 0 ? mean_mega_nodes_processed / mean_hops : 0.0)
                       << ", UsefulIO%=" << std::setprecision(1) << useful_io_ratio << std::endl;
+
+        if (!phase_profile_output.empty())
+        {
+            bool write_header = (test_id == 0);
+            std::ofstream phase_csv;
+            phase_csv.open(phase_profile_output, test_id == 0 ? std::ios::out : std::ios::app);
+            if (!phase_csv)
+            {
+                diskann::cerr << "Could not open phase profile output: " << phase_profile_output << std::endl;
+                delete[] stats;
+                return -1;
+            }
+            if (write_header)
+            {
+                phase_csv << "L,query_id,total_us,init_us,nav_us,cleanup_us,"
+                          << "approach_wall_us,approach_cpu_us,approach_io_us,approach_io_submit_us,approach_io_wait_us,"
+                          << "approach_io_flight_us,approach_tail_io_us,approach_overlap_est_us,approach_hops,approach_ios,approach_cache_hits,"
+                          << "convergence_wall_us,convergence_cpu_us,convergence_io_us,convergence_io_submit_us,convergence_io_wait_us,"
+                          << "convergence_io_flight_us,convergence_tail_io_us,convergence_overlap_est_us,convergence_hops,convergence_ios,"
+                          << "convergence_cache_hits,convergence_started,convergence_trigger_hop,n_ios,n_hops,n_cache_hits,n_cmps\n";
+            }
+            phase_csv << std::fixed << std::setprecision(3);
+            for (size_t qid = 0; qid < query_num; qid++)
+            {
+                const auto &st = stats[qid];
+                phase_csv << L << "," << qid << ","
+                          << st.total_us << "," << st.init_us << "," << st.nav_us << "," << st.cleanup_us << ","
+                          << st.approach_wall_us << "," << st.approach_cpu_us << "," << st.approach_io_us << ","
+                          << st.approach_io_submit_us << "," << st.approach_io_wait_us << ","
+                          << st.approach_io_flight_us << "," << st.approach_tail_io_us << ","
+                          << st.approach_overlap_est_us << "," << st.approach_hops << "," << st.approach_ios << ","
+                          << st.approach_cache_hits << ","
+                          << st.convergence_wall_us << "," << st.convergence_cpu_us << "," << st.convergence_io_us << ","
+                          << st.convergence_io_submit_us << "," << st.convergence_io_wait_us << ","
+                          << st.convergence_io_flight_us << "," << st.convergence_tail_io_us << ","
+                          << st.convergence_overlap_est_us << "," << st.convergence_hops << "," << st.convergence_ios << ","
+                          << st.convergence_cache_hits << "," << st.convergence_started << "," << st.convergence_trigger_hop << ","
+                          << st.n_ios << "," << st.n_hops << "," << st.n_cache_hits << "," << st.n_cmps << "\n";
+            }
+        }
 
         delete[] stats;
     }
@@ -822,7 +907,7 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
 int main(int argc, char **argv)
 {
     std::string data_type, dist_fn, index_path_prefix, query_file, gt_file, pq_path_prefix, filter_label,
-        label_type, query_filters_file, cache_order_file;
+        label_type, query_filters_file, cache_order_file, phase_profile_output;
     uint32_t num_threads, K, W, num_pages_to_cache, nav_L, search_io_limit;
     std::vector<uint32_t> Lvec;
     bool use_reorder_data = false;
@@ -908,6 +993,8 @@ int main(int argc, char **argv)
                                        "Path to page-frequency order file for non-reordered indexes (LAANN only). "
                                        "If set, pages are loaded by order file via random seeks instead of sequential read. "
                                        "Format: [num_pages uint32][page_id uint32, freq uint32]...");
+        optional_configs.add_options()("phase_profile_output", po::value<std::string>(&phase_profile_output)->default_value(std::string("")),
+                                       "Optional CSV path for UMANN two-stage per-query profiling output.");
         // Merge required and optional parameters
         desc.add(required_configs).add(optional_configs);
 
@@ -1028,7 +1115,7 @@ int main(int argc, char **argv)
                         metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K,
                         W, use_look_ahead_search, use_pipeline,
                         persistence_window_width,
-                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file);
+                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file, phase_profile_output);
                 }else{
                     return search_pageann_disk_index<float>(
                     metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K, W,
@@ -1041,7 +1128,7 @@ int main(int argc, char **argv)
                         metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K,
                         W, use_look_ahead_search, use_pipeline,
                         persistence_window_width,
-                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file);
+                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file, phase_profile_output);
                 }else{
                     return search_pageann_disk_index<int8_t>(
                     metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K, W,
@@ -1054,7 +1141,7 @@ int main(int argc, char **argv)
                         metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K,
                         W, use_look_ahead_search, use_pipeline,
                         persistence_window_width,
-                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file);
+                        num_pages_to_cache, search_io_limit, Lvec, fail_if_recall_below, query_filters, use_reorder_data, nav_L, cache_ratio, retset_capacity_ratio, stable_rank_threshold, beamwidth_spike_ratio, beam_decay_ratio, cache_order_file, phase_profile_output);
                 }else{
                     return search_pageann_disk_index<uint8_t>(
                     metric, index_path_prefix, pq_path_prefix, query_file, gt_file, num_threads, K, W,
