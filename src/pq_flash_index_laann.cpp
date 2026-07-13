@@ -967,6 +967,13 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         Approach = 0,
         Convergence = 1
     };
+    enum class P3Context : uint8_t
+    {
+        None = 0,
+        OverlapIO = 1,
+        NoIOInLoop = 2,
+        Cleanup = 3
+    };
     auto duration_us = [](const auto &end, const auto &start) {
         return std::chrono::duration<float, std::micro>(end - start).count();
     };
@@ -990,6 +997,18 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     uint32_t approach_cache_hits = 0;
     uint32_t convergence_cache_hits = 0;
     uint32_t convergence_trigger_hop = 0;
+    float p3_total_us = 0.0f;
+    float p3_overlap_io_us = 0.0f;
+    float p3_no_io_in_loop_us = 0.0f;
+    float p3_cleanup_us = 0.0f;
+    uint32_t p3_total_vectors = 0;
+    uint32_t p3_overlap_io_vectors = 0;
+    uint32_t p3_no_io_in_loop_vectors = 0;
+    uint32_t p3_cleanup_vectors = 0;
+    uint32_t p3_total_pages = 0;
+    uint32_t p3_overlap_io_pages = 0;
+    uint32_t p3_no_io_in_loop_pages = 0;
+    uint32_t p3_cleanup_pages = 0;
 
     auto add_cpu_us = [&](UMANNPhase phase, float us) {
         if (phase == UMANNPhase::Approach)
@@ -1033,6 +1052,26 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         else
             convergence_cache_hits += count;
     };
+    auto add_p3_stats = [&](P3Context ctx, float us, uint32_t vectors) {
+        if (ctx == P3Context::None || vectors == 0)
+            return;
+        p3_total_us += us;
+        p3_total_vectors += vectors;
+        p3_total_pages++;
+        if (ctx == P3Context::OverlapIO) {
+            p3_overlap_io_us += us;
+            p3_overlap_io_vectors += vectors;
+            p3_overlap_io_pages++;
+        } else if (ctx == P3Context::NoIOInLoop) {
+            p3_no_io_in_loop_us += us;
+            p3_no_io_in_loop_vectors += vectors;
+            p3_no_io_in_loop_pages++;
+        } else if (ctx == P3Context::Cleanup) {
+            p3_cleanup_us += us;
+            p3_cleanup_vectors += vectors;
+            p3_cleanup_pages++;
+        }
+    };
 
     // Pre-allocated buffer for neighbor filtering (reused across lambda calls)
     std::vector<uint32_t> candidate_nbrs_buf;
@@ -1060,9 +1099,10 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
 
     // Lambda: Process megaNode (compute distances and expand neighbors)
     // Modified for PageANN disk graph layout
-    auto process_pageNode = [&](uint32_t pageID, T* page_vectors_buf, char* nhood_buf) {
+    auto process_pageNode = [&](uint32_t pageID, T* page_vectors_buf, char* nhood_buf, P3Context p3_ctx) {
 
         if(page_vectors_buf != nullptr){
+            auto p3_start = std::chrono::high_resolution_clock::now();
             // PageANN: all vectors including centroid at top
             const uint32_t first_node_id = static_cast<uint32_t>(pageID * _megaNode_capacity);
             uint64_t num_nodes = (pageID == _last_mega_node_index) ? _last_page_vector_count : _megaNode_capacity;
@@ -1074,6 +1114,8 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                 float dist = _dist_cmp->compare(aligned_query_T, data_buf, (uint32_t)_aligned_dim);
                 full_ret_queue.insert(Neighbor(node_id, dist));
             }
+            auto p3_end = std::chrono::high_resolution_clock::now();
+            add_p3_stats(p3_ctx, duration_us(p3_end, p3_start), static_cast<uint32_t>(num_nodes));
             full_precision_cmps += static_cast<uint32_t>(num_nodes);
             if (stats != nullptr) stats->n_mega_nodes_processed += 1;
         }
@@ -1549,7 +1591,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                     char* page_data = get_cached_page_ptr(pageID);
                     T* page_vectors_buf = reinterpret_cast<T*>(page_data);
                     char* nhood_buf = page_data + _all_vectors_space_per_pageNode;
-                    process_pageNode(pageID, page_vectors_buf, nhood_buf);
+                    process_pageNode(pageID, page_vectors_buf, nhood_buf, P3Context::OverlapIO);
                 }
                 auto cached_proc_end = std::chrono::high_resolution_clock::now();
                 float cached_delta_us = duration_us(cached_proc_end, cached_proc_start);
@@ -1580,7 +1622,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                             char* page_data = get_cached_page_ptr(pageID);
                             T* page_vectors_buf = reinterpret_cast<T*>(page_data);
                             char* nhood_buf = page_data + _all_vectors_space_per_pageNode;
-                            process_pageNode(pageID, page_vectors_buf, nhood_buf);
+                            process_pageNode(pageID, page_vectors_buf, nhood_buf, P3Context::OverlapIO);
                             num_processed++;
                             // Note: _count_visited_megaNodes is not incremented here because
                             // page-frequency profiling runs with caching disabled, so this
@@ -1606,7 +1648,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                         uint32_t pageID = deferred_proc_vec_uncached_page_ids[i];
                         char *page_data_buf = deferred_proc_uncached_vec_buffer.data() + i * _all_vectors_space_per_pageNode;
                         T* page_vectors_buf = reinterpret_cast<T*>(page_data_buf);
-                        process_pageNode(pageID, page_vectors_buf, nullptr);
+                        process_pageNode(pageID, page_vectors_buf, nullptr, P3Context::OverlapIO);
                         deferred_uncached_processed++;
 
                         if (deferred_uncached_processed % 10 == 0) {
@@ -1634,7 +1676,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                     for (auto pageID : deferred_proc_vec_cached_page_ids) {
                         char* page_data = get_cached_page_ptr(pageID);
                         T* page_vectors_buf = reinterpret_cast<T*>(page_data);
-                        process_pageNode(pageID, page_vectors_buf, nullptr);
+                        process_pageNode(pageID, page_vectors_buf, nullptr, P3Context::OverlapIO);
                         deferred_cached_processed++;
 
                         if (deferred_cached_processed % 10 == 0) {
@@ -1670,7 +1712,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                     memcpy(deferred_proc_uncached_vec_buffer.data() + deferred_proc_vec_uncached_page_ids.size() * _all_vectors_space_per_pageNode,
                            buffer, _all_vectors_space_per_pageNode);
                     deferred_proc_vec_uncached_page_ids.push_back(pageID);
-                    process_pageNode(pageID, nullptr, buffer + _all_vectors_space_per_pageNode);
+                    process_pageNode(pageID, nullptr, buffer + _all_vectors_space_per_pageNode, P3Context::None);
 
                     release_io_buffer(buffer);
                     it = completed_io_map.erase(it);
@@ -1694,7 +1736,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                     char* page_data = get_cached_page_ptr(pageID);
                     T* page_vectors_buf = reinterpret_cast<T*>(page_data);
                     char* nhood_buf = page_data + _all_vectors_space_per_pageNode;
-                    process_pageNode(pageID, page_vectors_buf, nhood_buf);
+                    process_pageNode(pageID, page_vectors_buf, nhood_buf, P3Context::NoIOInLoop);
                 }
                 auto cached_proc_end = std::chrono::high_resolution_clock::now();
                 float cached_delta_us = duration_us(cached_proc_end, cached_proc_start);
@@ -1732,7 +1774,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                 for (auto it = completed_io_map.begin(); it != completed_io_map.end(); ) {
                     uint32_t pageID = it->first;
                     char *buffer = it->second;
-                    process_pageNode(pageID, reinterpret_cast<T*>(buffer), buffer + _all_vectors_space_per_pageNode);
+                    process_pageNode(pageID, reinterpret_cast<T*>(buffer), buffer + _all_vectors_space_per_pageNode, P3Context::NoIOInLoop);
                     release_io_buffer(buffer);
                     it = completed_io_map.erase(it);
                 }
@@ -1754,10 +1796,10 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                 T* page_vectors_buf = reinterpret_cast<T*>(page_data);
                 char* nhood_buf = page_data + _all_vectors_space_per_pageNode;
                 if (use_pipeline) {
-                    process_pageNode(pageID, nullptr, nhood_buf);
+                    process_pageNode(pageID, nullptr, nhood_buf, P3Context::None);
                     deferred_proc_vec_cached_page_ids.push_back(pageID);
                 } else {
-                    process_pageNode(pageID, page_vectors_buf, nhood_buf);
+                    process_pageNode(pageID, page_vectors_buf, nhood_buf, P3Context::NoIOInLoop);
                 }
             }
             auto cached_proc_end = std::chrono::high_resolution_clock::now();
@@ -1810,7 +1852,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     for (auto pageID : deferred_proc_vec_cached_page_ids) {
         char* page_data = get_cached_page_ptr(pageID);
         T* page_vectors_buf = reinterpret_cast<T*>(page_data);
-        process_pageNode(pageID, page_vectors_buf, nullptr);
+        process_pageNode(pageID, page_vectors_buf, nullptr, P3Context::Cleanup);
     }
 
     // 2. Process deferred uncached pages (full vectors only)
@@ -1819,7 +1861,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         uint32_t pageID = deferred_proc_vec_uncached_page_ids[i];
         char *page_data_buf = deferred_proc_uncached_vec_buffer.data() + i * _all_vectors_space_per_pageNode;
         T* page_vectors_buf = reinterpret_cast<T*>(page_data_buf);
-        process_pageNode(pageID, page_vectors_buf, nullptr);
+        process_pageNode(pageID, page_vectors_buf, nullptr, P3Context::Cleanup);
     }
     auto cleanup_end = std::chrono::high_resolution_clock::now();
     cleanup_us = duration_us(cleanup_end, cleanup_start);
@@ -1879,6 +1921,21 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->convergence_cache_hits = convergence_cache_hits;
         stats->convergence_started = phase_switched ? 1 : 0;
         stats->convergence_trigger_hop = convergence_trigger_hop;
+        stats->p3_total_us = p3_total_us;
+        stats->p3_overlap_io_us = p3_overlap_io_us;
+        stats->p3_no_io_in_loop_us = p3_no_io_in_loop_us;
+        stats->p3_cleanup_us = p3_cleanup_us;
+        stats->p3_not_overlapped_us = p3_no_io_in_loop_us + p3_cleanup_us;
+        stats->p3_total_vectors = p3_total_vectors;
+        stats->p3_overlap_io_vectors = p3_overlap_io_vectors;
+        stats->p3_no_io_in_loop_vectors = p3_no_io_in_loop_vectors;
+        stats->p3_cleanup_vectors = p3_cleanup_vectors;
+        stats->p3_not_overlapped_vectors = p3_no_io_in_loop_vectors + p3_cleanup_vectors;
+        stats->p3_total_pages = p3_total_pages;
+        stats->p3_overlap_io_pages = p3_overlap_io_pages;
+        stats->p3_no_io_in_loop_pages = p3_no_io_in_loop_pages;
+        stats->p3_cleanup_pages = p3_cleanup_pages;
+        stats->p3_not_overlapped_pages = p3_no_io_in_loop_pages + p3_cleanup_pages;
 
         // Count distinct IO pages whose vectors appear in the final retset.
         // A page is an "IO page" if it was visited but not cached (i.e., read from disk).

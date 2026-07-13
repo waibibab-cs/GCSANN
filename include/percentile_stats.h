@@ -110,6 +110,27 @@ struct QueryStats
     unsigned convergence_cache_hits = 0;
     unsigned convergence_started = 0;
     unsigned convergence_trigger_hop = 0;
+
+    // P3 profiling: full-precision distance computation plus result-queue
+    // insertion. overlap_io means the work was executed while async disk I/O
+    // was still pending; cleanup means it ran after graph traversal completed.
+    float p3_total_us = 0;
+    float p3_overlap_io_us = 0;
+    float p3_not_overlapped_us = 0;
+    float p3_no_io_in_loop_us = 0;
+    float p3_cleanup_us = 0;
+
+    unsigned p3_total_vectors = 0;
+    unsigned p3_overlap_io_vectors = 0;
+    unsigned p3_not_overlapped_vectors = 0;
+    unsigned p3_no_io_in_loop_vectors = 0;
+    unsigned p3_cleanup_vectors = 0;
+
+    unsigned p3_total_pages = 0;
+    unsigned p3_overlap_io_pages = 0;
+    unsigned p3_not_overlapped_pages = 0;
+    unsigned p3_no_io_in_loop_pages = 0;
+    unsigned p3_cleanup_pages = 0;
 };
 
 template <typename T>

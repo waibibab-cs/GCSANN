@@ -821,6 +821,20 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.convergence_started; });
         auto mean_cleanup_us = diskann::get_mean_stats<float>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.cleanup_us; });
+        auto mean_p3_total_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_total_us; });
+        auto mean_p3_overlap_io_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_overlap_io_us; });
+        auto mean_p3_not_overlapped_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_not_overlapped_us; });
+        auto mean_p3_no_io_in_loop_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_no_io_in_loop_us; });
+        auto mean_p3_cleanup_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_cleanup_us; });
+        auto mean_p3_total_vectors = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_total_vectors; });
+        auto mean_p3_not_overlapped_vectors = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.p3_not_overlapped_vectors; });
 
         diskann::cout << "  UMANN phase breakdown (us): Approach wall=" << std::fixed << std::setprecision(1)
                       << mean_approach_wall_us << ", cpu_no_overlap=" << mean_approach_cpu_us
@@ -836,6 +850,13 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", ios=" << mean_convergence_ios
                       << ", started_ratio=" << (100.0 * mean_convergence_started)
                       << "%, cleanup=" << mean_cleanup_us << std::endl;
+        diskann::cout << "  UMANN P3 breakdown (us): total=" << std::fixed << std::setprecision(1)
+                      << mean_p3_total_us << ", overlap_io=" << mean_p3_overlap_io_us
+                      << ", not_overlapped=" << mean_p3_not_overlapped_us
+                      << ", no_io_in_loop=" << mean_p3_no_io_in_loop_us
+                      << ", cleanup=" << mean_p3_cleanup_us
+                      << ", total_vectors=" << mean_p3_total_vectors
+                      << ", not_overlapped_vectors=" << mean_p3_not_overlapped_vectors << std::endl;
         auto mean_non_hub_requested = diskann::get_mean_stats<uint32_t>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.n_non_hub_requested; });
         auto mean_useful_ios = diskann::get_mean_stats<uint32_t>(
@@ -866,7 +887,11 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                           << "approach_io_flight_us,approach_tail_io_us,approach_overlap_est_us,approach_hops,approach_ios,approach_cache_hits,"
                           << "convergence_wall_us,convergence_cpu_us,convergence_io_us,convergence_io_submit_us,convergence_io_wait_us,"
                           << "convergence_io_flight_us,convergence_tail_io_us,convergence_overlap_est_us,convergence_hops,convergence_ios,"
-                          << "convergence_cache_hits,convergence_started,convergence_trigger_hop,n_ios,n_hops,n_cache_hits,n_cmps\n";
+                          << "convergence_cache_hits,convergence_started,convergence_trigger_hop,"
+                          << "p3_total_us,p3_overlap_io_us,p3_not_overlapped_us,p3_no_io_in_loop_us,p3_cleanup_us,"
+                          << "p3_total_vectors,p3_overlap_io_vectors,p3_not_overlapped_vectors,p3_no_io_in_loop_vectors,p3_cleanup_vectors,"
+                          << "p3_total_pages,p3_overlap_io_pages,p3_not_overlapped_pages,p3_no_io_in_loop_pages,p3_cleanup_pages,"
+                          << "n_ios,n_hops,n_cache_hits,n_cmps\n";
             }
             phase_csv << std::fixed << std::setprecision(3);
             for (size_t qid = 0; qid < query_num; qid++)
@@ -884,6 +909,12 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                           << st.convergence_io_flight_us << "," << st.convergence_tail_io_us << ","
                           << st.convergence_overlap_est_us << "," << st.convergence_hops << "," << st.convergence_ios << ","
                           << st.convergence_cache_hits << "," << st.convergence_started << "," << st.convergence_trigger_hop << ","
+                          << st.p3_total_us << "," << st.p3_overlap_io_us << "," << st.p3_not_overlapped_us << ","
+                          << st.p3_no_io_in_loop_us << "," << st.p3_cleanup_us << ","
+                          << st.p3_total_vectors << "," << st.p3_overlap_io_vectors << "," << st.p3_not_overlapped_vectors << ","
+                          << st.p3_no_io_in_loop_vectors << "," << st.p3_cleanup_vectors << ","
+                          << st.p3_total_pages << "," << st.p3_overlap_io_pages << "," << st.p3_not_overlapped_pages << ","
+                          << st.p3_no_io_in_loop_pages << "," << st.p3_cleanup_pages << ","
                           << st.n_ios << "," << st.n_hops << "," << st.n_cache_hits << "," << st.n_cmps << "\n";
             }
         }
