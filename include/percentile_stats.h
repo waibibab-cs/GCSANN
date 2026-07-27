@@ -131,6 +131,26 @@ struct QueryStats
     unsigned p3_not_overlapped_pages = 0;
     unsigned p3_no_io_in_loop_pages = 0;
     unsigned p3_cleanup_pages = 0;
+
+    // Lab4: UMANN priority-task profiling. P1 is mandatory graph traversal
+    // work, P2 is opportunistic extra cached-page work during I/O, and P3 is
+    // full-precision distance computation plus final result-queue insertion.
+    float p1_total_us = 0;
+    float p1_selection_us = 0;
+    float p1_selected_cached_nhood_us = 0;
+    float p1_post_io_nhood_us = 0;
+    float p1_only_cached_nhood_us = 0;
+    float p1_after_io_done_us = 0;
+
+    float p2_total_us = 0;
+    float p2_extra_cached_us = 0;
+    unsigned p2_possible_pages = 0;
+    unsigned p2_processed_pages = 0;
+    float p2_completion_ratio = 0;
+
+    float post_io_cpu_us = 0;
+    float post_io_p1_us = 0;
+    float post_io_p3_us = 0;
 };
 
 template <typename T>
