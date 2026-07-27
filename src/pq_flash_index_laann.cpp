@@ -866,7 +866,8 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                                                        const uint32_t nav_L, const bool use_reorder_data,
                                                        const float retset_capacity_ratio,
                                                        const uint32_t stable_rank_threshold,
-                                                       const float beamwidth_spike_ratio, const float beam_decay_ratio, QueryStats *stats)
+                                                       const float beamwidth_spike_ratio, const float beam_decay_ratio,
+                                                       QueryStats *stats, QueryPageExpansionTrace *page_trace)
 {
     const uint32_t io_limit = std::numeric_limits<uint32_t>::max();
     const uint64_t num_sectors_per_node = _num_vectors_per_sector > 0 ? 1 : DIV_ROUND_UP(_max_node_len, defaults::SECTOR_LEN);
@@ -1424,6 +1425,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     uint32_t first_skipped_node_id = UINT32_MAX;  // Track first skipped uncached node
     size_t current_beam_width = search_beam_width;
     bool convergence_beam_initialized = false;  // true after first convergence round sets the burst
+    uint32_t trace_round_id = 0;
 
     auto main_loop_start = std::chrono::high_resolution_clock::now();
     auto approach_start = main_loop_start;
@@ -1560,6 +1562,16 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         auto selection_end = std::chrono::high_resolution_clock::now();
         add_cpu_us(round_phase, duration_us(selection_end, selection_start));
 
+        if (page_trace != nullptr) {
+            QueryPageExpansionRound round;
+            round.round_id = trace_round_id++;
+            round.look_ahead_mode = look_ahead_mode;
+            round.convergence_phase = convergence_phase_start;
+            round.selected_cached_pages.assign(cached_pages.begin(), cached_pages.end());
+            round.selected_disk_pages.assign(pages_to_read.begin(), pages_to_read.end());
+            page_trace->rounds.push_back(std::move(round));
+        }
+
         // ========================================
         // I/O AND PROCESSING
         // ========================================
@@ -1619,6 +1631,9 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                         if (is_page_cached(pageID)) {
                             nbr.expanded = true;
                             visitedPages.insert(pageID);
+                            if (page_trace != nullptr && !page_trace->rounds.empty()) {
+                                page_trace->rounds.back().extra_cached_pages.push_back(pageID);
+                            }
                             char* page_data = get_cached_page_ptr(pageID);
                             T* page_vectors_buf = reinterpret_cast<T*>(page_data);
                             char* nhood_buf = page_data + _all_vectors_space_per_pageNode;

@@ -23,6 +23,22 @@
 namespace diskann
 {
 
+struct QueryPageExpansionRound
+{
+    uint32_t round_id = 0;
+    bool look_ahead_mode = false;
+    bool convergence_phase = false;
+    std::vector<uint32_t> selected_cached_pages;
+    std::vector<uint32_t> selected_disk_pages;
+    std::vector<uint32_t> extra_cached_pages;
+};
+
+struct QueryPageExpansionTrace
+{
+    uint32_t query_id = 0;
+    std::vector<QueryPageExpansionRound> rounds;
+};
+
 template <typename T, typename LabelT = uint32_t> class PQFlashIndexLAANN
 {
   public:
@@ -59,7 +75,8 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndexLAANN
                                             const uint32_t stable_rank_threshold = 10,
                                             const float beamwidth_spike_ratio = 0.5f,
                                             const float beam_decay_ratio = 0.9f,
-                                            QueryStats *stats = nullptr);
+                                            QueryStats *stats = nullptr,
+                                            QueryPageExpansionTrace *page_trace = nullptr);
 
     std::shared_ptr<AlignedFileReader> &dataReader;
 
