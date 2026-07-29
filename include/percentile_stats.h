@@ -34,6 +34,11 @@ struct QueryStats
     float nav_us = 0;               // navigation phase time
     float gap_io_wait_us = 0;       // pure I/O wait after cached processing
     float io_submit_us = 0;         // I/O submission time
+    float io_prepare_us = 0;        // SQE preparation and per-page submit bookkeeping time
+    float io_submit_syscall_us = 0; // io_uring_submit syscall time
+    unsigned io_prepare_attempted_pages = 0; // # pages attempted for SQE preparation
+    unsigned io_prepare_pages = 0;           // # pages successfully prepared
+    unsigned io_submit_batches = 0;          // # io_uring_submit batches
     
     float io_flight_us = 0; // wall-clock IO in-flight time (submit → last completion, includes CPU overlap)
     float cached_full_data_during_io_us = 0;
@@ -87,6 +92,8 @@ struct QueryStats
     float approach_cpu_us = 0;
     float approach_io_us = 0;
     float approach_io_submit_us = 0;
+    float approach_io_prepare_us = 0;
+    float approach_io_submit_syscall_us = 0;
     float approach_io_wait_us = 0;
     float approach_io_flight_us = 0;
     float approach_tail_io_us = 0;
@@ -96,6 +103,8 @@ struct QueryStats
     float convergence_cpu_us = 0;
     float convergence_io_us = 0;
     float convergence_io_submit_us = 0;
+    float convergence_io_prepare_us = 0;
+    float convergence_io_submit_syscall_us = 0;
     float convergence_io_wait_us = 0;
     float convergence_io_flight_us = 0;
     float convergence_tail_io_us = 0;
@@ -105,7 +114,11 @@ struct QueryStats
     unsigned approach_hops = 0;
     unsigned convergence_hops = 0;
     unsigned approach_ios = 0;
+    unsigned approach_io_prepare_pages = 0;
+    unsigned approach_io_submit_batches = 0;
     unsigned convergence_ios = 0;
+    unsigned convergence_io_prepare_pages = 0;
+    unsigned convergence_io_submit_batches = 0;
     unsigned approach_cache_hits = 0;
     unsigned convergence_cache_hits = 0;
     unsigned convergence_started = 0;

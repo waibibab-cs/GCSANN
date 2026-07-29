@@ -769,6 +769,14 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.nav_us; });
         auto mean_io_submit_us = diskann::get_mean_stats<float>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.io_submit_us; });
+        auto mean_io_prepare_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.io_prepare_us; });
+        auto mean_io_submit_syscall_us = diskann::get_mean_stats<float>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.io_submit_syscall_us; });
+        auto mean_io_prepare_pages = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.io_prepare_pages; });
+        auto mean_io_submit_batches = diskann::get_mean_stats<uint32_t>(
+            stats, query_num, [](const diskann::QueryStats &stats) { return stats.io_submit_batches; });
         auto mean_cached_proc_us = diskann::get_mean_stats<float>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.cached_full_data_during_io_us; });
         auto mean_uncached_proc_us = diskann::get_mean_stats<float>(
@@ -792,6 +800,18 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", Tail_IO=" << mean_tail_io_us
                       << ", CPU_overlap_with_IO=" << mean_cpu_overlap_us
                       << ", Total_CPU=" << mean_total_cpu_us << std::endl;
+        float mean_device_io_after_submit_us = mean_io_flight_us - mean_io_prepare_us - mean_io_submit_syscall_us;
+        float mean_cpu_overlap_after_submit_us = mean_device_io_after_submit_us - mean_tail_io_us;
+        diskann::cout << "  UMANN Lab4.1 io_submit split (us): total=" << std::fixed << std::setprecision(1)
+                      << mean_io_submit_us
+                      << ", sqe_prepare=" << mean_io_prepare_us
+                      << ", submit_syscall=" << mean_io_submit_syscall_us
+                      << ", prepare_pages=" << mean_io_prepare_pages
+                      << ", submit_batches=" << mean_io_submit_batches
+                      << ", prepare_us_per_page=" << (mean_io_prepare_pages > 0 ? mean_io_prepare_us / mean_io_prepare_pages : 0.0f)
+                      << ", syscall_us_per_batch=" << (mean_io_submit_batches > 0 ? mean_io_submit_syscall_us / mean_io_submit_batches : 0.0f)
+                      << ", device_io_after_submit=" << mean_device_io_after_submit_us
+                      << ", cpu_overlap_after_submit=" << mean_cpu_overlap_after_submit_us << std::endl;
         auto mean_approach_wall_us = diskann::get_mean_stats<float>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.approach_wall_us; });
         auto mean_approach_cpu_us = diskann::get_mean_stats<float>(
@@ -912,12 +932,19 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
             }
             if (write_header)
             {
-                phase_csv << "L,query_id,total_us,tail_io_us,cpu_us,io_flight_us,io_submit_us,init_us,nav_us,cleanup_us,"
-                          << "approach_wall_us,approach_cpu_us,approach_io_us,approach_io_submit_us,approach_io_wait_us,"
+                phase_csv << "L,query_id,total_us,tail_io_us,cpu_us,io_flight_us,io_submit_us,"
+                          << "io_prepare_us,io_submit_syscall_us,io_prepare_attempted_pages,io_prepare_pages,io_submit_batches,"
+                          << "io_prepare_us_per_page,io_submit_syscall_us_per_batch,device_io_flight_after_submit_us,cpu_overlap_after_submit_us,"
+                          << "init_us,nav_us,cleanup_us,"
+                          << "approach_wall_us,approach_cpu_us,approach_io_us,approach_io_submit_us,"
+                          << "approach_io_prepare_us,approach_io_submit_syscall_us,approach_io_wait_us,"
                           << "approach_io_flight_us,approach_tail_io_us,approach_overlap_est_us,approach_hops,approach_ios,approach_cache_hits,"
-                          << "convergence_wall_us,convergence_cpu_us,convergence_io_us,convergence_io_submit_us,convergence_io_wait_us,"
+                          << "approach_io_prepare_pages,approach_io_submit_batches,"
+                          << "convergence_wall_us,convergence_cpu_us,convergence_io_us,convergence_io_submit_us,"
+                          << "convergence_io_prepare_us,convergence_io_submit_syscall_us,convergence_io_wait_us,"
                           << "convergence_io_flight_us,convergence_tail_io_us,convergence_overlap_est_us,convergence_hops,convergence_ios,"
-                          << "convergence_cache_hits,convergence_started,convergence_trigger_hop,"
+                          << "convergence_cache_hits,convergence_io_prepare_pages,convergence_io_submit_batches,"
+                          << "convergence_started,convergence_trigger_hop,"
                           << "p3_total_us,p3_overlap_io_us,p3_not_overlapped_us,p3_no_io_in_loop_us,p3_cleanup_us,"
                           << "p3_total_vectors,p3_overlap_io_vectors,p3_not_overlapped_vectors,p3_no_io_in_loop_vectors,p3_cleanup_vectors,"
                           << "p3_total_pages,p3_overlap_io_pages,p3_not_overlapped_pages,p3_no_io_in_loop_pages,p3_cleanup_pages,"
@@ -931,20 +958,35 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
             for (size_t qid = 0; qid < query_num; qid++)
             {
                 const auto &st = stats[qid];
+                float io_prepare_us_per_page = st.io_prepare_pages > 0 ?
+                    st.io_prepare_us / static_cast<float>(st.io_prepare_pages) : 0.0f;
+                float io_submit_syscall_us_per_batch = st.io_submit_batches > 0 ?
+                    st.io_submit_syscall_us / static_cast<float>(st.io_submit_batches) : 0.0f;
+                float device_io_flight_after_submit_us = st.io_flight_us - st.io_prepare_us - st.io_submit_syscall_us;
+                float cpu_overlap_after_submit_us = device_io_flight_after_submit_us - st.tail_io_us;
                 phase_csv << L << "," << qid << ","
                           << st.total_us << "," << st.tail_io_us << "," << st.cpu_us << ","
                           << st.io_flight_us << "," << st.io_submit_us << ","
+                          << st.io_prepare_us << "," << st.io_submit_syscall_us << ","
+                          << st.io_prepare_attempted_pages << "," << st.io_prepare_pages << "," << st.io_submit_batches << ","
+                          << io_prepare_us_per_page << "," << io_submit_syscall_us_per_batch << ","
+                          << device_io_flight_after_submit_us << "," << cpu_overlap_after_submit_us << ","
                           << st.init_us << "," << st.nav_us << "," << st.cleanup_us << ","
                           << st.approach_wall_us << "," << st.approach_cpu_us << "," << st.approach_io_us << ","
-                          << st.approach_io_submit_us << "," << st.approach_io_wait_us << ","
+                          << st.approach_io_submit_us << "," << st.approach_io_prepare_us << ","
+                          << st.approach_io_submit_syscall_us << "," << st.approach_io_wait_us << ","
                           << st.approach_io_flight_us << "," << st.approach_tail_io_us << ","
                           << st.approach_overlap_est_us << "," << st.approach_hops << "," << st.approach_ios << ","
-                          << st.approach_cache_hits << ","
+                          << st.approach_cache_hits << "," << st.approach_io_prepare_pages << ","
+                          << st.approach_io_submit_batches << ","
                           << st.convergence_wall_us << "," << st.convergence_cpu_us << "," << st.convergence_io_us << ","
-                          << st.convergence_io_submit_us << "," << st.convergence_io_wait_us << ","
+                          << st.convergence_io_submit_us << "," << st.convergence_io_prepare_us << ","
+                          << st.convergence_io_submit_syscall_us << "," << st.convergence_io_wait_us << ","
                           << st.convergence_io_flight_us << "," << st.convergence_tail_io_us << ","
                           << st.convergence_overlap_est_us << "," << st.convergence_hops << "," << st.convergence_ios << ","
-                          << st.convergence_cache_hits << "," << st.convergence_started << "," << st.convergence_trigger_hop << ","
+                          << st.convergence_cache_hits << "," << st.convergence_io_prepare_pages << ","
+                          << st.convergence_io_submit_batches << ","
+                          << st.convergence_started << "," << st.convergence_trigger_hop << ","
                           << st.p3_total_us << "," << st.p3_overlap_io_us << "," << st.p3_not_overlapped_us << ","
                           << st.p3_no_io_in_loop_us << "," << st.p3_cleanup_us << ","
                           << st.p3_total_vectors << "," << st.p3_overlap_io_vectors << "," << st.p3_not_overlapped_vectors << ","

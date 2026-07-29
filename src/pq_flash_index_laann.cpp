@@ -889,6 +889,11 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     float tail_io_us = 0.0f;           // Blocking IO wait time (tail of IO flight, CPU idle)
     float io_flight_us = 0.0f;          // Total IO in-flight time (submit → completion, includes CPU overlap)
     float io_submit_us = 0.0f;          // I/O submission time
+    float io_prepare_us = 0.0f;         // SQE preparation and per-page submit bookkeeping time
+    float io_submit_syscall_us = 0.0f;  // io_uring_submit syscall time
+    uint32_t io_prepare_attempted_pages = 0;
+    uint32_t io_prepare_pages = 0;
+    uint32_t io_submit_batches = 0;
     float cached_proc_us = 0.0f;        // Time processing cached vectors
     float uncached_proc_us = 0.0f;      // Time processing uncached (disk) vectors
     float init_us = 0.0f;               // Initialization time
@@ -988,12 +993,16 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     float approach_wall_us = 0.0f;
     float approach_cpu_us = 0.0f;
     float approach_io_submit_us = 0.0f;
+    float approach_io_prepare_us = 0.0f;
+    float approach_io_submit_syscall_us = 0.0f;
     float approach_io_wait_us = 0.0f;
     float approach_io_flight_us = 0.0f;
     float approach_tail_io_us = 0.0f;
     float convergence_wall_us = 0.0f;
     float convergence_cpu_us = 0.0f;
     float convergence_io_submit_us = 0.0f;
+    float convergence_io_prepare_us = 0.0f;
+    float convergence_io_submit_syscall_us = 0.0f;
     float convergence_io_wait_us = 0.0f;
     float convergence_io_flight_us = 0.0f;
     float convergence_tail_io_us = 0.0f;
@@ -1002,6 +1011,10 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     uint32_t convergence_hops = 0;
     uint32_t approach_ios = 0;
     uint32_t convergence_ios = 0;
+    uint32_t approach_io_prepare_pages = 0;
+    uint32_t convergence_io_prepare_pages = 0;
+    uint32_t approach_io_submit_batches = 0;
+    uint32_t convergence_io_submit_batches = 0;
     uint32_t approach_cache_hits = 0;
     uint32_t convergence_cache_hits = 0;
     uint32_t convergence_trigger_hop = 0;
@@ -1037,6 +1050,18 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         else
             convergence_io_submit_us += us;
     };
+    auto add_io_prepare_us = [&](UMANNPhase phase, float us) {
+        if (phase == UMANNPhase::Approach)
+            approach_io_prepare_us += us;
+        else
+            convergence_io_prepare_us += us;
+    };
+    auto add_io_submit_syscall_us = [&](UMANNPhase phase, float us) {
+        if (phase == UMANNPhase::Approach)
+            approach_io_submit_syscall_us += us;
+        else
+            convergence_io_submit_syscall_us += us;
+    };
     auto add_io_wait_us = [&](UMANNPhase phase, float us) {
         if (phase == UMANNPhase::Approach)
             approach_io_wait_us += us;
@@ -1060,6 +1085,18 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
             approach_ios += count;
         else
             convergence_ios += count;
+    };
+    auto add_io_prepare_pages = [&](UMANNPhase phase, uint32_t count) {
+        if (phase == UMANNPhase::Approach)
+            approach_io_prepare_pages += count;
+        else
+            convergence_io_prepare_pages += count;
+    };
+    auto add_io_submit_batch = [&](UMANNPhase phase) {
+        if (phase == UMANNPhase::Approach)
+            approach_io_submit_batches++;
+        else
+            convergence_io_submit_batches++;
     };
     auto add_cache_hits = [&](UMANNPhase phase, uint32_t count) {
         if (phase == UMANNPhase::Approach)
@@ -1612,16 +1649,34 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                 io_start = std::chrono::high_resolution_clock::now();
 
                 // 1. Submit async I/O for all uncached pages
+                auto prepare_start = io_start;
+                uint32_t attempted_this_round = static_cast<uint32_t>(pages_to_read.size());
+                uint32_t prepared_this_round = 0;
                 for (auto pageID : pages_to_read) {
-                    submit_async_read(pageID);
+                    if (submit_async_read(pageID)) {
+                        prepared_this_round++;
+                    }
                 }
+                auto prepare_end = std::chrono::high_resolution_clock::now();
+                auto submit_syscall_start = prepare_end;
                 int submitted = async_reader->submit_batch();
+                auto submit_syscall_end = std::chrono::high_resolution_clock::now();
                 if (stats != nullptr) stats->n_ios += submitted;
                 num_ios += submitted;
-                auto io_submit_end = std::chrono::high_resolution_clock::now();
-                float submit_delta_us = duration_us(io_submit_end, io_start);
+                float prepare_delta_us = duration_us(prepare_end, prepare_start);
+                float syscall_delta_us = duration_us(submit_syscall_end, submit_syscall_start);
+                float submit_delta_us = prepare_delta_us + syscall_delta_us;
+                io_prepare_us += prepare_delta_us;
+                io_submit_syscall_us += syscall_delta_us;
                 io_submit_us += submit_delta_us;
+                io_prepare_attempted_pages += attempted_this_round;
+                io_prepare_pages += prepared_this_round;
+                io_submit_batches++;
+                add_io_prepare_us(round_phase, prepare_delta_us);
+                add_io_submit_syscall_us(round_phase, syscall_delta_us);
                 add_io_submit_us(round_phase, submit_delta_us);
+                add_io_prepare_pages(round_phase, prepared_this_round);
+                add_io_submit_batch(round_phase);
                 add_ios(round_phase, static_cast<uint32_t>(submitted));
 
                 // 2. Process selected cached pages during I/O wait (full vectors + neighbors)
@@ -1805,16 +1860,34 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
 
                 // 2. Submit async I/O for uncached pages
                 io_start = std::chrono::high_resolution_clock::now();
+                auto prepare_start = io_start;
+                uint32_t attempted_this_round = static_cast<uint32_t>(pages_to_read.size());
+                uint32_t prepared_this_round = 0;
                 for (auto pageID : pages_to_read) {
-                    submit_async_read(pageID);
+                    if (submit_async_read(pageID)) {
+                        prepared_this_round++;
+                    }
                 }
+                auto prepare_end = std::chrono::high_resolution_clock::now();
+                auto submit_syscall_start = prepare_end;
                 int submitted = async_reader->submit_batch();
+                auto submit_syscall_end = std::chrono::high_resolution_clock::now();
                 if (stats != nullptr) stats->n_ios += submitted;
                 num_ios += submitted;
-                auto io_submit_end = std::chrono::high_resolution_clock::now();
-                float submit_delta_us = duration_us(io_submit_end, io_start);
+                float prepare_delta_us = duration_us(prepare_end, prepare_start);
+                float syscall_delta_us = duration_us(submit_syscall_end, submit_syscall_start);
+                float submit_delta_us = prepare_delta_us + syscall_delta_us;
+                io_prepare_us += prepare_delta_us;
+                io_submit_syscall_us += syscall_delta_us;
                 io_submit_us += submit_delta_us;
+                io_prepare_attempted_pages += attempted_this_round;
+                io_prepare_pages += prepared_this_round;
+                io_submit_batches++;
+                add_io_prepare_us(round_phase, prepare_delta_us);
+                add_io_submit_syscall_us(round_phase, syscall_delta_us);
                 add_io_submit_us(round_phase, submit_delta_us);
+                add_io_prepare_pages(round_phase, prepared_this_round);
+                add_io_submit_batch(round_phase);
                 add_ios(round_phase, static_cast<uint32_t>(submitted));
 
                 // 3. Wait for I/O completion
@@ -1950,6 +2023,11 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->tail_io_us = tail_io_us;
         stats->io_flight_us = io_flight_us;
         stats->io_submit_us = io_submit_us;
+        stats->io_prepare_us = io_prepare_us;
+        stats->io_submit_syscall_us = io_submit_syscall_us;
+        stats->io_prepare_attempted_pages = io_prepare_attempted_pages;
+        stats->io_prepare_pages = io_prepare_pages;
+        stats->io_submit_batches = io_submit_batches;
         stats->cpu_us = cached_proc_us + uncached_proc_us;
         stats->cached_full_data_during_io_us = cached_proc_us;
         stats->uncached_full_data_during_io_us = uncached_proc_us;
@@ -1959,6 +2037,8 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->approach_wall_us = approach_wall_us;
         stats->approach_cpu_us = approach_cpu_us;
         stats->approach_io_submit_us = approach_io_submit_us;
+        stats->approach_io_prepare_us = approach_io_prepare_us;
+        stats->approach_io_submit_syscall_us = approach_io_submit_syscall_us;
         stats->approach_io_wait_us = approach_io_wait_us;
         stats->approach_io_flight_us = approach_io_flight_us;
         stats->approach_tail_io_us = approach_tail_io_us;
@@ -1968,6 +2048,8 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->convergence_wall_us = convergence_wall_us;
         stats->convergence_cpu_us = convergence_cpu_us;
         stats->convergence_io_submit_us = convergence_io_submit_us;
+        stats->convergence_io_prepare_us = convergence_io_prepare_us;
+        stats->convergence_io_submit_syscall_us = convergence_io_submit_syscall_us;
         stats->convergence_io_wait_us = convergence_io_wait_us;
         stats->convergence_io_flight_us = convergence_io_flight_us;
         stats->convergence_tail_io_us = convergence_tail_io_us;
@@ -1979,6 +2061,10 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->convergence_hops = convergence_hops;
         stats->approach_ios = approach_ios;
         stats->convergence_ios = convergence_ios;
+        stats->approach_io_prepare_pages = approach_io_prepare_pages;
+        stats->convergence_io_prepare_pages = convergence_io_prepare_pages;
+        stats->approach_io_submit_batches = approach_io_submit_batches;
+        stats->convergence_io_submit_batches = convergence_io_submit_batches;
         stats->approach_cache_hits = approach_cache_hits;
         stats->convergence_cache_hits = convergence_cache_hits;
         stats->convergence_started = phase_switched ? 1 : 0;
