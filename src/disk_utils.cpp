@@ -25,6 +25,8 @@
 #include "tsl/robin_set.h"
 #include "tsl/robin_map.h"
 #include "index_factory.h"
+#include <cmath>
+#include <queue>
 #include <random>
 #include <bitset>
 #include <filesystem>
@@ -2777,6 +2779,96 @@ void diskann_create_disk_layout(const std::string base_file, const std::string m
 
 
 
+static uint32_t prune_lab63_page_neighbors(std::vector<uint32_t> &page_nbrs, uint32_t megaNode_capacity,
+                                           float prune_ratio)
+{
+    if (prune_ratio <= 0.0f || page_nbrs.empty())
+        return 0;
+
+    const size_t original_size = page_nbrs.size();
+    size_t target_delete = static_cast<size_t>(std::ceil(static_cast<double>(original_size) * prune_ratio));
+    if (target_delete == 0)
+        return 0;
+    if (target_delete >= original_size)
+        target_delete = original_size - 1;
+
+    std::vector<uint8_t> deleted(original_size, 0);
+    tsl::robin_map<uint32_t, size_t> page_to_group;
+    page_to_group.reserve(original_size);
+    std::vector<uint32_t> group_pages;
+    std::vector<std::vector<size_t>> group_indices;
+    group_pages.reserve(original_size);
+    group_indices.reserve(original_size);
+
+    for (size_t i = 0; i < original_size; i++)
+    {
+        const uint32_t nbr_page = page_nbrs[i] / megaNode_capacity;
+        auto it = page_to_group.find(nbr_page);
+        if (it == page_to_group.end())
+        {
+            const size_t group_id = group_indices.size();
+            page_to_group[nbr_page] = group_id;
+            group_pages.push_back(nbr_page);
+            group_indices.emplace_back();
+            group_indices.back().push_back(i);
+        }
+        else
+        {
+            group_indices[it->second].push_back(i);
+        }
+    }
+
+    struct QueueEntry
+    {
+        size_t size;
+        uint32_t page;
+        size_t group_id;
+    };
+    struct QueueCompare
+    {
+        bool operator()(const QueueEntry &a, const QueueEntry &b) const
+        {
+            if (a.size != b.size)
+                return a.size < b.size;
+            return a.page > b.page;
+        }
+    };
+
+    std::priority_queue<QueueEntry, std::vector<QueueEntry>, QueueCompare> groups;
+    for (size_t group_id = 0; group_id < group_indices.size(); group_id++)
+    {
+        groups.push({group_indices[group_id].size(), group_pages[group_id], group_id});
+    }
+
+    size_t deleted_count = 0;
+    while (deleted_count < target_delete && !groups.empty())
+    {
+        const QueueEntry top = groups.top();
+        groups.pop();
+        auto &group = group_indices[top.group_id];
+        if (top.size != group.size())
+            continue;
+        if (group.empty())
+            continue;
+
+        deleted[group.back()] = 1;
+        group.pop_back();
+        deleted_count++;
+        if (!group.empty())
+            groups.push({group.size(), top.page, top.group_id});
+    }
+
+    std::vector<uint32_t> kept;
+    kept.reserve(original_size - deleted_count);
+    for (size_t i = 0; i < original_size; i++)
+    {
+        if (!deleted[i])
+            kept.push_back(page_nbrs[i]);
+    }
+    page_nbrs.swap(kept);
+    return static_cast<uint32_t>(deleted_count);
+}
+
 template <typename T>
 void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
                        std::shared_ptr<InMemOOCGraphStore> graph_store,
@@ -2785,7 +2877,9 @@ void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
                        const std::string &final_index_prefix_path,
                        const std::vector<std::vector<uint32_t>>& mergedNodes,
                        const std::vector<uint32_t>& nodeToMegaNodeMap,
-                       const uint32_t vamana_R) {
+                       const uint32_t vamana_R,
+                       float lab63_prune_ratio,
+                       const std::string &lab63_build_summary_path) {
 
     // Input validation
     if (!graph_store || !data_store) {
@@ -2815,6 +2909,9 @@ void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
     diskann::cout << "optimal_vector_degree: " << optimal_vector_degree << std::endl;
     diskann::cout << "mega_node_degree: " << mega_node_degree << std::endl;
     diskann::cout << "Number of nodes in graph: " << num_node << std::endl;
+    if (lab63_prune_ratio > 0.0f) {
+        diskann::cout << "lab6.3 prune ratio: " << lab63_prune_ratio << std::endl;
+    }
 
     const uint64_t medoid = static_cast<uint64_t>(nodeToMegaNodeMap[graph_store->get_start()]);
     diskann::cout << "medoid mega node ID: " << medoid << std::endl;
@@ -2854,6 +2951,9 @@ void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
     const auto start_time = std::chrono::high_resolution_clock::now();
     uint32_t maxDeg = 0, minDeg = std::numeric_limits<uint32_t>::max();
     uint64_t totalDeg = 0;
+    uint32_t maxDegBeforePrune = 0, minDegBeforePrune = std::numeric_limits<uint32_t>::max();
+    uint64_t totalDegBeforePrune = 0;
+    uint64_t totalDeletedLab63 = 0;
 
     std::vector<T> cur_vec(data_store->get_aligned_dim());
 
@@ -2911,6 +3011,12 @@ void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
         // so the reader can locate it regardless of how many vectors the last page has.
         written_size = static_cast<size_t>(megaNode_capacity) * each_node_space;
 
+        const uint32_t before_prune_nbrs = static_cast<uint32_t>(page_nbrs.size());
+        maxDegBeforePrune = std::max(maxDegBeforePrune, before_prune_nbrs);
+        minDegBeforePrune = std::min(minDegBeforePrune, before_prune_nbrs);
+        totalDegBeforePrune += before_prune_nbrs;
+        totalDeletedLab63 += prune_lab63_page_neighbors(page_nbrs, megaNode_capacity, lab63_prune_ratio);
+
         // Write total neighbor count then neighbor IDs
         uint32_t actual_num_nbrs = static_cast<uint32_t>(page_nbrs.size());
         std::memcpy(sector_buf.data() + written_size, &actual_num_nbrs, sizeof(uint32_t));
@@ -2939,11 +3045,37 @@ void create_laann_disk_layout(const uint64_t num_vectors_per_sector,
     diskann::cout << "Max degree: " << maxDeg << std::endl;
     diskann::cout << "Min degree: " << minDeg << std::endl;
     diskann::cout << "Average degree: " << static_cast<double>(totalDeg) / mergedNodes.size() << std::endl;
+    if (lab63_prune_ratio > 0.0f) {
+        diskann::cout << "Lab6.3 total deleted neighbors: " << totalDeletedLab63 << std::endl;
+        diskann::cout << "Lab6.3 average degree before prune: "
+                      << static_cast<double>(totalDegBeforePrune) / mergedNodes.size() << std::endl;
+    }
 
     laann_data_writer.close();
 
     diskann::save_bin<uint64_t>(laann_disk_index_file, output_file_meta.data(), output_file_meta.size(), 1, 0);
     diskann::cout << "Output disk file written to " << laann_disk_index_file << std::endl;
+
+    if (!lab63_build_summary_path.empty()) {
+        std::ofstream summary(lab63_build_summary_path);
+        if (summary) {
+            summary << "{\n";
+            summary << "  \"prune_ratio\": " << lab63_prune_ratio << ",\n";
+            summary << "  \"num_pages\": " << mergedNodes.size() << ",\n";
+            summary << "  \"mega_node_capacity\": " << megaNode_capacity << ",\n";
+            summary << "  \"mega_node_degree\": " << mega_node_degree << ",\n";
+            summary << "  \"total_neighbors_before\": " << totalDegBeforePrune << ",\n";
+            summary << "  \"total_neighbors_after\": " << totalDeg << ",\n";
+            summary << "  \"total_deleted\": " << totalDeletedLab63 << ",\n";
+            summary << "  \"avg_degree_before\": " << static_cast<double>(totalDegBeforePrune) / mergedNodes.size() << ",\n";
+            summary << "  \"avg_degree_after\": " << static_cast<double>(totalDeg) / mergedNodes.size() << ",\n";
+            summary << "  \"max_degree_before\": " << maxDegBeforePrune << ",\n";
+            summary << "  \"min_degree_before\": " << minDegBeforePrune << ",\n";
+            summary << "  \"max_degree_after\": " << maxDeg << ",\n";
+            summary << "  \"min_degree_after\": " << minDeg << "\n";
+            summary << "}\n";
+        }
+    }
 }
 
 size_t get_laann_megaNode_capacity(size_t dimension, size_t typeByte, size_t vectorDegree) {
@@ -3056,7 +3188,7 @@ void generate_laann_pq_data(const size_t points_num,
 }
 
 template <typename T>
-int build_laann_graph(const std::string &index_prefix_path, const std::string &data_file_to_use, const uint32_t R, const uint32_t grouping_L, const uint32_t fill_L, const uint32_t min_degree_per_vector, const uint32_t num_pq_chunks_32, diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file)
+int build_laann_graph(const std::string &index_prefix_path, const std::string &data_file_to_use, const uint32_t R, const uint32_t grouping_L, const uint32_t fill_L, const uint32_t min_degree_per_vector, const uint32_t num_pq_chunks_32, diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file, const std::string &lab63_output_prefix, float lab63_prune_ratio, bool lab63_write_index_only, const std::string &lab63_build_summary_path)
 {
 //0. preparation
     size_t points_num, dim;
@@ -3124,7 +3256,9 @@ int build_laann_graph(const std::string &index_prefix_path, const std::string &d
     std::vector<std::vector<uint32_t>> mergedNodes;
     std::vector<uint32_t> nodeToMegaNodeMap;
     std::vector<uint32_t> new_to_original_map;
-    const std::string final_index_prefix_path = index_prefix_path + "_MGD" + std::to_string(mega_node_degree) + "_LAANN";
+    const std::string final_index_prefix_path = lab63_output_prefix.empty()
+                                                    ? index_prefix_path + "_MGD" + std::to_string(mega_node_degree) + "_LAANN"
+                                                    : lab63_output_prefix;
 
     // Sanity check: R must not exceed optimal_vector_degree
     if (R > optimal_vector_degree) {
@@ -3154,6 +3288,9 @@ int build_laann_graph(const std::string &index_prefix_path, const std::string &d
             groupedNodes.reserve(megaNode_capacity);
             for (uint32_t k = 0; k < (uint32_t)megaNode_capacity; k++) {
                 uint32_t new_nid = pid * (uint32_t)megaNode_capacity + k;
+                if (new_nid >= points_num) {
+                    break;
+                }
                 uint32_t old_nid = new_to_original_map[new_nid];
                 nodeToMegaNodeMap[old_nid] = pid;
                 groupedNodes.push_back(old_nid);
@@ -3164,7 +3301,7 @@ int build_laann_graph(const std::string &index_prefix_path, const std::string &d
                       << mergedNodes.size() << " pages." << std::endl;
 
         // Write id maps to the LAANN prefix so GT translation tools can use them
-        {
+        if (!lab63_write_index_only) {
             int npts_i32 = static_cast<int>(points_num);
             int dim_i32 = 1;
             // Compute original→new mapping (inverse of new_to_original_map)
@@ -3209,7 +3346,14 @@ int build_laann_graph(const std::string &index_prefix_path, const std::string &d
     std::cout << "Grouping complete. mergedNodes: " << mergedNodes.size() << " pages." << std::endl;
 
     ///MARK: write disk layout + fill spare space
-    create_laann_disk_layout((uint64_t)num_vectors_per_sector, graph_store, data_store, dim, optimal_vector_degree, fill_L, final_index_prefix_path, mergedNodes, nodeToMegaNodeMap, R);
+    create_laann_disk_layout((uint64_t)num_vectors_per_sector, graph_store, data_store, dim, optimal_vector_degree, fill_L,
+                             final_index_prefix_path, mergedNodes, nodeToMegaNodeMap, R, lab63_prune_ratio,
+                             lab63_build_summary_path);
+
+    if (lab63_write_index_only) {
+        std::cout << "Lab6.3 index-only mode: skipped PQ reorder, PQ pivot copy, sample copy, and ID-map writes." << std::endl;
+        return 0;
+    }
     
     ///MARK: generate new pq compressed file here
     const std::string pq_compressed_reorder_path = final_index_prefix_path + "_reorder_pq_compressed.bin";
@@ -3245,11 +3389,11 @@ template DISKANN_DLLEXPORT void create_pageann_disk_layout<float>(std::unique_pt
                                                           const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t fill_L, bool enable_spare_fill);
 
 template DISKANN_DLLEXPORT void create_laann_disk_layout<int8_t>(const uint64_t num_vectors_per_sector, std::shared_ptr<InMemOOCGraphStore> graph_store, std::shared_ptr<InMemOOCDataStore<int8_t>> data_store, const size_t ndims, const uint32_t optimal_vector_degree, const uint32_t L, const std::string &final_index_prefix_path,
-                                                           const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R);
+                                                           const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R, float lab63_prune_ratio, const std::string &lab63_build_summary_path);
 template DISKANN_DLLEXPORT void create_laann_disk_layout<uint8_t>(const uint64_t num_vectors_per_sector, std::shared_ptr<InMemOOCGraphStore> graph_store, std::shared_ptr<InMemOOCDataStore<uint8_t>> data_store, const size_t ndims, const uint32_t optimal_vector_degree, const uint32_t L, const std::string &final_index_prefix_path,
-                                                            const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R);
+                                                            const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R, float lab63_prune_ratio, const std::string &lab63_build_summary_path);
 template DISKANN_DLLEXPORT void create_laann_disk_layout<float>(const uint64_t num_vectors_per_sector, std::shared_ptr<InMemOOCGraphStore> graph_store, std::shared_ptr<InMemOOCDataStore<float>> data_store, const size_t ndims, const uint32_t optimal_vector_degree, const uint32_t L, const std::string &final_index_prefix_path,
-                                                          const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R);
+                                                          const std::vector<std::vector<uint32_t>>& mergedNodes, const std::vector<uint32_t>& nodeToMegaNodeMap, const uint32_t vamana_R, float lab63_prune_ratio, const std::string &lab63_build_summary_path);
 
                                                           
 template DISKANN_DLLEXPORT int8_t *load_warmup<int8_t>(const std::string &cache_warmup_file, uint64_t &warmup_num,
@@ -3349,17 +3493,23 @@ template DISKANN_DLLEXPORT int build_page_graph<int8_t>(const std::string &index
 template DISKANN_DLLEXPORT int build_laann_graph<float>(const std::string &index_prefix_path,
     const std::string &data_file_to_use, const uint32_t R, const uint32_t grouping_L, const uint32_t fill_L,
     const uint32_t expected_degree_per_vector, const uint32_t num_pq_chunks_32,
-    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file);
+    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file,
+    const std::string &lab63_output_prefix, float lab63_prune_ratio, bool lab63_write_index_only,
+    const std::string &lab63_build_summary_path);
 
 template DISKANN_DLLEXPORT int build_laann_graph<uint8_t>(const std::string &index_prefix_path,
     const std::string &data_file_to_use, const uint32_t R, const uint32_t grouping_L, const uint32_t fill_L,
     const uint32_t expected_degree_per_vector, const uint32_t num_pq_chunks_32,
-    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file);
+    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file,
+    const std::string &lab63_output_prefix, float lab63_prune_ratio, bool lab63_write_index_only,
+    const std::string &lab63_build_summary_path);
 
 template DISKANN_DLLEXPORT int build_laann_graph<int8_t>(const std::string &index_prefix_path,
     const std::string &data_file_to_use, const uint32_t R, const uint32_t grouping_L, const uint32_t fill_L,
     const uint32_t expected_degree_per_vector, const uint32_t num_pq_chunks_32,
-    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file);
+    diskann::Metric compareMetric, bool use_greedy_grouping, const std::string &new_to_old_ids_map_file,
+    const std::string &lab63_output_prefix, float lab63_prune_ratio, bool lab63_write_index_only,
+    const std::string &lab63_build_summary_path);
 
 template DISKANN_DLLEXPORT size_t mergeNodesIntoMegaNodes<float>(const uint64_t megaNode_capacity,
     std::shared_ptr<InMemOOCGraphStore> graph_store, std::shared_ptr<InMemOOCDataStore<float>> data_store,

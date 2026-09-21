@@ -33,6 +33,12 @@ target_link_libraries(lab3_2_nngp_guidance_distance ${PROJECT_NAME} ${DISKANN_AS
 add_executable(lab3_3_true_nep_guidance lab3_3_true_nep_guidance.cpp)
 target_link_libraries(lab3_3_true_nep_guidance ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
 
+add_executable(lab4_2_cold_page_stability lab4_2_cold_page_stability.cpp)
+target_link_libraries(lab4_2_cold_page_stability ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
+
+add_executable(lab6_2_top_delete_page_navigation lab6_2_top_delete_page_navigation.cpp)
+target_link_libraries(lab6_2_top_delete_page_navigation ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
+
 add_executable(recommend_vamana_graph_degree recommend_vamana_graph_degree.cpp)
 target_link_libraries(recommend_vamana_graph_degree ${PROJECT_NAME} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} ${DISKANN_ASYNC_LIB} Boost::program_options)
 
@@ -46,6 +52,8 @@ if (NOT MSVC)
             lab3_1_page_hop_distribution
             lab3_2_nngp_guidance_distance
             lab3_3_true_nep_guidance
+            lab4_2_cold_page_stability
+            lab6_2_top_delete_page_navigation
             recommend_vamana_graph_degree
             search_disk_index
             RUNTIME

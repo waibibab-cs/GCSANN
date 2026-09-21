@@ -1,4 +1,4 @@
-// Temporary Lab3 app: query an existing UMANN/LAANN fsort index and summarize
+// Temporary Lab3 app: query an existing GCSANN/LAANN fsort index and summarize
 // top-R neighbor page coverage. This app is intentionally narrow in scope.
 
 #include "common_includes.h"
@@ -198,7 +198,7 @@ int run_lab3(const diskann::Metric metric, const std::string &index_path_prefix,
 
     {
         std::ofstream md(output_dir + "/summary.md");
-        md << "# Lab3 UMANN 近邻页面覆盖率统计\n\n";
+        md << "# Lab3 GCSANN 近邻页面覆盖率统计\n\n";
         md << "- 查询数：" << query_num << "\n";
         md << "- K/R：" << k_search << "\n";
         md << "- L：" << l_search << "\n";

@@ -572,7 +572,7 @@ int main(int argc, char **argv)
         json << "}\n";
 
         std::ofstream md_out(output_dir + "/summary.md");
-        md_out << "# Lab3.1 UMANN 近邻页面间跳数分布\n\n";
+        md_out << "# Lab3.1 GCSANN 近邻页面间跳数分布\n\n";
         md_out << "- 查询数：" << top.num_queries << "\n";
         md_out << "- K/R：" << top.k << "\n";
         md_out << "- page vector capacity：" << page_vector_capacity << "\n";

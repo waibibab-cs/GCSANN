@@ -84,7 +84,7 @@ struct QueryStats
     // NOTE: cpu_us field is reused to track actual CPU processing time
     // It accumulates time from cached_processing + uncached_processing loops
 
-    // UMANN two-stage profiling. Wall time is the elapsed query time in each
+    // GCSANN two-stage profiling. Wall time is the elapsed query time in each
     // phase. CPU time is accumulated from CPU work blocks even when I/O is in
     // flight. io_flight_us is the submit-to-completion wall time per I/O batch,
     // so CPU + I/O may exceed wall time when they overlap.
@@ -145,7 +145,7 @@ struct QueryStats
     unsigned p3_no_io_in_loop_pages = 0;
     unsigned p3_cleanup_pages = 0;
 
-    // Lab4: UMANN priority-task profiling. P1 is mandatory graph traversal
+    // Lab4: GCSANN priority-task profiling. P1 is mandatory graph traversal
     // work, P2 is opportunistic extra cached-page work during I/O, and P3 is
     // full-precision distance computation plus final result-queue insertion.
     float p1_total_us = 0;

@@ -164,7 +164,11 @@ DISKANN_DLLEXPORT int build_laann_graph(const std::string &index_prefix_path,
     const uint32_t fill_L, const uint32_t expected_degree_per_vector,
     const uint32_t num_pq_chunks_32, diskann::Metric compareMetric,
     bool use_greedy_grouping = false,
-    const std::string &new_to_old_ids_map_file = "");
+    const std::string &new_to_old_ids_map_file = "",
+    const std::string &lab63_output_prefix = "",
+    float lab63_prune_ratio = 0.0f,
+    bool lab63_write_index_only = false,
+    const std::string &lab63_build_summary_path = "");
 
 /**
  * @brief Recommend optimal Vamana graph degree for page graph construction.
@@ -283,7 +287,9 @@ DISKANN_DLLEXPORT void create_laann_disk_layout(const uint64_t num_vectors_per_s
                                           const std::string &final_index_prefix_path,
                                           const std::vector<std::vector<uint32_t>>& mergedNodes,
                                           const std::vector<uint32_t>& nodeToMegaNodeMap,
-                                          const uint32_t vamana_R);
+                                          const uint32_t vamana_R,
+                                          float lab63_prune_ratio = 0.0f,
+                                          const std::string &lab63_build_summary_path = "");
 
 
 template <typename T>

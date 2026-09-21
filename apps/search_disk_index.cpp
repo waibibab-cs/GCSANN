@@ -802,7 +802,7 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", Total_CPU=" << mean_total_cpu_us << std::endl;
         float mean_device_io_after_submit_us = mean_io_flight_us - mean_io_prepare_us - mean_io_submit_syscall_us;
         float mean_cpu_overlap_after_submit_us = mean_device_io_after_submit_us - mean_tail_io_us;
-        diskann::cout << "  UMANN Lab4.1 io_submit split (us): total=" << std::fixed << std::setprecision(1)
+        diskann::cout << "  GCSANN Lab4.1 io_submit split (us): total=" << std::fixed << std::setprecision(1)
                       << mean_io_submit_us
                       << ", sqe_prepare=" << mean_io_prepare_us
                       << ", submit_syscall=" << mean_io_submit_syscall_us
@@ -876,13 +876,13 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
         auto mean_post_io_cpu_us = diskann::get_mean_stats<float>(
             stats, query_num, [](const diskann::QueryStats &stats) { return stats.post_io_cpu_us; });
 
-        diskann::cout << "  UMANN phase breakdown (us): Approach wall=" << std::fixed << std::setprecision(1)
+        diskann::cout << "  GCSANN phase breakdown (us): Approach wall=" << std::fixed << std::setprecision(1)
                       << mean_approach_wall_us << ", cpu_no_overlap=" << mean_approach_cpu_us
                       << ", io_no_overlap=" << mean_approach_io_us
                       << ", overlap_est=" << mean_approach_overlap_us
                       << ", hops=" << mean_approach_hops
                       << ", ios=" << mean_approach_ios << std::endl;
-        diskann::cout << "  UMANN phase breakdown (us): Convergence wall=" << std::fixed << std::setprecision(1)
+        diskann::cout << "  GCSANN phase breakdown (us): Convergence wall=" << std::fixed << std::setprecision(1)
                       << mean_convergence_wall_us << ", cpu_no_overlap=" << mean_convergence_cpu_us
                       << ", io_no_overlap=" << mean_convergence_io_us
                       << ", overlap_est=" << mean_convergence_overlap_us
@@ -890,14 +890,14 @@ int search_laann_disk_index(diskann::Metric &metric, const std::string &index_pa
                       << ", ios=" << mean_convergence_ios
                       << ", started_ratio=" << (100.0 * mean_convergence_started)
                       << "%, cleanup=" << mean_cleanup_us << std::endl;
-        diskann::cout << "  UMANN P3 breakdown (us): total=" << std::fixed << std::setprecision(1)
+        diskann::cout << "  GCSANN P3 breakdown (us): total=" << std::fixed << std::setprecision(1)
                       << mean_p3_total_us << ", overlap_io=" << mean_p3_overlap_io_us
                       << ", not_overlapped=" << mean_p3_not_overlapped_us
                       << ", no_io_in_loop=" << mean_p3_no_io_in_loop_us
                       << ", cleanup=" << mean_p3_cleanup_us
                       << ", total_vectors=" << mean_p3_total_vectors
                       << ", not_overlapped_vectors=" << mean_p3_not_overlapped_vectors << std::endl;
-        diskann::cout << "  UMANN Lab4 priority breakdown (us): P1_total=" << std::fixed << std::setprecision(1)
+        diskann::cout << "  GCSANN Lab4 priority breakdown (us): P1_total=" << std::fixed << std::setprecision(1)
                       << mean_p1_total_us << ", selection=" << mean_p1_selection_us
                       << ", selected_cached_nhood=" << mean_p1_selected_cached_nhood_us
                       << ", post_io_nhood=" << mean_p1_post_io_nhood_us
@@ -1109,7 +1109,7 @@ int main(int argc, char **argv)
                                        "If set, pages are loaded by order file via random seeks instead of sequential read. "
                                        "Format: [num_pages uint32][page_id uint32, freq uint32]...");
         optional_configs.add_options()("phase_profile_output", po::value<std::string>(&phase_profile_output)->default_value(std::string("")),
-                                       "Optional CSV path for UMANN two-stage per-query profiling output.");
+                                       "Optional CSV path for GCSANN two-stage per-query profiling output.");
         // Merge required and optional parameters
         desc.add(required_configs).add(optional_configs);
 

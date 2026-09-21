@@ -1,4 +1,4 @@
-// Lab3.3 app: trace the real UMANN/LAANN page expansion batches and compute
+// Lab3.3 app: trace the real GCSANN/LAANN page expansion batches and compute
 // NEP/NEGD from the first batch that touches the query's top-R neighbor pages.
 
 #include "common_includes.h"
@@ -642,7 +642,7 @@ int run_lab3_3(const diskann::Metric metric, const std::string &index_path_prefi
     json << "}\n";
 
     std::ofstream md_out(output_dir + "/summary.md");
-    md_out << "# Lab3.3 UMANN 真实查询过程 NEP/NEGD 统计\n\n";
+    md_out << "# Lab3.3 GCSANN 真实查询过程 NEP/NEGD 统计\n\n";
     md_out << "- 查询数：" << query_num << "\n";
     md_out << "- 找到 NEP 的查询数：" << found_count << "\n";
     md_out << "- K/R：" << k_search << "\n";
@@ -725,18 +725,18 @@ int main(int argc, char **argv)
     desc.add_options()("max_depth", po::value<uint32_t>(&max_depth)->default_value(8), "BFS max depth");
     desc.add_options()("unreachable_penalty", po::value<uint32_t>(&unreachable_penalty)->default_value(9),
                        "Penalty distance for unreachable target pages");
-    desc.add_options()("use_pipeline", po::value<bool>(&use_pipeline)->default_value(true), "Use UMANN pipeline");
+    desc.add_options()("use_pipeline", po::value<bool>(&use_pipeline)->default_value(true), "Use GCSANN pipeline");
     desc.add_options()("persistence_window_width",
                        po::value<uint32_t>(&persistence_window_width)->default_value(20),
-                       "UMANN persistence window width");
+                       "GCSANN persistence window width");
     desc.add_options()("retset_capacity_ratio", po::value<float>(&retset_capacity_ratio)->default_value(2.0f),
-                       "UMANN retset capacity ratio");
+                       "GCSANN retset capacity ratio");
     desc.add_options()("stable_rank_threshold", po::value<uint32_t>(&stable_rank_threshold)->default_value(10),
-                       "UMANN stable rank threshold");
+                       "GCSANN stable rank threshold");
     desc.add_options()("beamwidth_spike_ratio", po::value<float>(&beamwidth_spike_ratio)->default_value(0.5f),
-                       "UMANN beamwidth spike ratio");
+                       "GCSANN beamwidth spike ratio");
     desc.add_options()("beam_decay_ratio", po::value<float>(&beam_decay_ratio)->default_value(0.9f),
-                       "UMANN beam decay ratio");
+                       "GCSANN beam decay ratio");
 
     po::variables_map vm;
     try

@@ -39,6 +39,47 @@ struct QueryPageExpansionTrace
     std::vector<QueryPageExpansionRound> rounds;
 };
 
+struct ColdPageStabilityRound
+{
+    uint32_t round_id = 0;
+    bool look_ahead_mode = false;
+    bool convergence_phase = false;
+    uint32_t next_beam_width = 0;
+    std::vector<uint32_t> pre_candidate_pages;
+    std::vector<uint32_t> pre_cold_pages;
+    std::vector<uint32_t> post_candidate_pages;
+    std::vector<uint32_t> post_cold_pages;
+    uint32_t cold_intersection_count = 0;
+    float cold_stability = 0.0f;
+    bool skipped_empty_c1 = false;
+};
+
+struct ColdPageStabilityTrace
+{
+    uint32_t query_id = 0;
+    std::vector<ColdPageStabilityRound> rounds;
+};
+
+struct TopDeletePageNavigationRound
+{
+    uint32_t round_id = 0;
+    bool look_ahead_mode = false;
+    bool convergence_phase = false;
+    uint32_t beam_width = 0;
+    uint32_t top_vector_id = UINT32_MAX;
+    uint32_t top_page_id = UINT32_MAX;
+    std::vector<uint32_t> original_selected_pages;
+    std::vector<uint32_t> after_delete_selected_pages;
+    bool hit_top_page_after_delete = false;
+    bool after_delete_insufficient = false;
+};
+
+struct TopDeletePageNavigationTrace
+{
+    uint32_t query_id = 0;
+    std::vector<TopDeletePageNavigationRound> rounds;
+};
+
 template <typename T, typename LabelT = uint32_t> class PQFlashIndexLAANN
 {
   public:
@@ -76,7 +117,9 @@ template <typename T, typename LabelT = uint32_t> class PQFlashIndexLAANN
                                             const float beamwidth_spike_ratio = 0.5f,
                                             const float beam_decay_ratio = 0.9f,
                                             QueryStats *stats = nullptr,
-                                            QueryPageExpansionTrace *page_trace = nullptr);
+                                            QueryPageExpansionTrace *page_trace = nullptr,
+                                            ColdPageStabilityTrace *cold_stability_trace = nullptr,
+                                            TopDeletePageNavigationTrace *top_delete_trace = nullptr);
 
     std::shared_ptr<AlignedFileReader> &dataReader;
 

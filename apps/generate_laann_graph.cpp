@@ -41,8 +41,9 @@ int main(int argc, char **argv)
 {
     std::string index_prefix_path, data_type, dist_fn, base_data_file;
     uint32_t expected_degree_per_vector, num_pq_chunks_32, maxVamanaDegree, L, fill_L;
-    bool use_greedy_grouping;
-    std::string new_to_old_ids_map_file;
+    bool use_greedy_grouping, lab63_write_index_only;
+    float lab63_prune_ratio;
+    std::string new_to_old_ids_map_file, lab63_output_prefix, lab63_build_summary_path;
 
     // Parse command-line arguments using Boost Program Options
     try
@@ -72,6 +73,15 @@ int main(int argc, char **argv)
             "Use greedy search-based grouping instead of BFS graph-topology merging (default: BFS)");
         desc.add_options()("new_to_old_ids_map_file", po::value<std::string>(&new_to_old_ids_map_file)->default_value(""),
             "Pre-computed new-to-old ID map file; if provided, skips the vector grouping step");
+        desc.add_options()("lab63_output_prefix", po::value<std::string>(&lab63_output_prefix)->default_value(""),
+            "Lab6.3 output prefix override for temporary pruned LAANN index");
+        desc.add_options()("lab63_prune_ratio", po::value<float>(&lab63_prune_ratio)->default_value(0.0f),
+            "Lab6.3 neighbor pruning ratio applied after each page neighbor set is finalized");
+        desc.add_options()("lab63_write_index_only",
+            po::value<bool>(&lab63_write_index_only)->default_value(false)->implicit_value(true),
+            "Lab6.3 mode: write only the .index file and skip PQ reorder/maps/sample copies");
+        desc.add_options()("lab63_build_summary_path", po::value<std::string>(&lab63_build_summary_path)->default_value(""),
+            "Optional Lab6.3 JSON summary path for pruning/build statistics");
         po::variables_map vm;
         po::store(po::parse_command_line(argc, argv, desc), vm);
         if (vm.count("help"))
@@ -85,6 +95,12 @@ int main(int argc, char **argv)
     catch (const std::exception &ex)
     {
         std::cerr << ex.what() << '\n';
+        return -1;
+    }
+
+    if (lab63_prune_ratio < 0.0f || lab63_prune_ratio >= 1.0f)
+    {
+        std::cout << "Error: lab63_prune_ratio must be in [0, 1). Got " << lab63_prune_ratio << std::endl;
         return -1;
     }
 
@@ -126,19 +142,32 @@ int main(int argc, char **argv)
         std::cout << "  Fill search list size (fill_L): " << fill_L << std::endl;
         std::cout << "  Expected degree per vector: " << expected_degree_per_vector << std::endl;
         std::cout << "  PQ chunks: " << num_pq_chunks_32 << std::endl;
+        if (lab63_prune_ratio > 0.0f || !lab63_output_prefix.empty())
+        {
+            std::cout << "  Lab6.3 output prefix: " << lab63_output_prefix << std::endl;
+            std::cout << "  Lab6.3 prune ratio: " << lab63_prune_ratio << std::endl;
+            std::cout << "  Lab6.3 index-only mode: " << (lab63_write_index_only ? "true" : "false") << std::endl;
+            std::cout << "  Lab6.3 summary path: " << lab63_build_summary_path << std::endl;
+        }
 
         if (data_type == std::string("float"))
              diskann::build_laann_graph<float>(index_prefix_path, base_data_file, maxVamanaDegree,
                                                 L, fill_L, expected_degree_per_vector, num_pq_chunks_32,
-                                                metric, use_greedy_grouping, new_to_old_ids_map_file);
+                                                metric, use_greedy_grouping, new_to_old_ids_map_file,
+                                                lab63_output_prefix, lab63_prune_ratio, lab63_write_index_only,
+                                                lab63_build_summary_path);
         if (data_type == std::string("int8"))
              diskann::build_laann_graph<int8_t>(index_prefix_path, base_data_file, maxVamanaDegree,
                                                  L, fill_L, expected_degree_per_vector, num_pq_chunks_32,
-                                                 metric, use_greedy_grouping, new_to_old_ids_map_file);
+                                                 metric, use_greedy_grouping, new_to_old_ids_map_file,
+                                                 lab63_output_prefix, lab63_prune_ratio, lab63_write_index_only,
+                                                 lab63_build_summary_path);
         if (data_type == std::string("uint8"))
              diskann::build_laann_graph<uint8_t>(index_prefix_path, base_data_file, maxVamanaDegree,
                                                   L, fill_L, expected_degree_per_vector, num_pq_chunks_32,
-                                                  metric, use_greedy_grouping, new_to_old_ids_map_file);
+                                                  metric, use_greedy_grouping, new_to_old_ids_map_file,
+                                                  lab63_output_prefix, lab63_prune_ratio, lab63_write_index_only,
+                                                  lab63_build_summary_path);
 
         std::cout << "LAANN graph generation completed successfully!" << std::endl;
     }

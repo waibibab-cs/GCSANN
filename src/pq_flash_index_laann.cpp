@@ -867,7 +867,9 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                                                        const float retset_capacity_ratio,
                                                        const uint32_t stable_rank_threshold,
                                                        const float beamwidth_spike_ratio, const float beam_decay_ratio,
-                                                       QueryStats *stats, QueryPageExpansionTrace *page_trace)
+                                                       QueryStats *stats, QueryPageExpansionTrace *page_trace,
+                                                       ColdPageStabilityTrace *cold_stability_trace,
+                                                       TopDeletePageNavigationTrace *top_delete_trace)
 {
     const uint32_t io_limit = std::numeric_limits<uint32_t>::max();
     const uint64_t num_sectors_per_node = _num_vectors_per_sector > 0 ? 1 : DIV_ROUND_UP(_max_node_len, defaults::SECTOR_LEN);
@@ -968,7 +970,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     uint32_t num_ios = 0;
     uint32_t non_hub_requested = 0;  // Count non-hub vectors encountered
 
-    enum class UMANNPhase : uint8_t
+    enum class GCSANNPhase : uint8_t
     {
         Approach = 0,
         Convergence = 1
@@ -1038,68 +1040,68 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     uint32_t p2_possible_pages = 0;
     uint32_t p2_processed_pages = 0;
 
-    auto add_cpu_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_cpu_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_cpu_us += us;
         else
             convergence_cpu_us += us;
     };
-    auto add_io_submit_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_submit_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_submit_us += us;
         else
             convergence_io_submit_us += us;
     };
-    auto add_io_prepare_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_prepare_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_prepare_us += us;
         else
             convergence_io_prepare_us += us;
     };
-    auto add_io_submit_syscall_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_submit_syscall_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_submit_syscall_us += us;
         else
             convergence_io_submit_syscall_us += us;
     };
-    auto add_io_wait_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_wait_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_wait_us += us;
         else
             convergence_io_wait_us += us;
     };
-    auto add_io_flight_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_flight_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_flight_us += us;
         else
             convergence_io_flight_us += us;
     };
-    auto add_tail_io_us = [&](UMANNPhase phase, float us) {
-        if (phase == UMANNPhase::Approach)
+    auto add_tail_io_us = [&](GCSANNPhase phase, float us) {
+        if (phase == GCSANNPhase::Approach)
             approach_tail_io_us += us;
         else
             convergence_tail_io_us += us;
     };
-    auto add_ios = [&](UMANNPhase phase, uint32_t count) {
-        if (phase == UMANNPhase::Approach)
+    auto add_ios = [&](GCSANNPhase phase, uint32_t count) {
+        if (phase == GCSANNPhase::Approach)
             approach_ios += count;
         else
             convergence_ios += count;
     };
-    auto add_io_prepare_pages = [&](UMANNPhase phase, uint32_t count) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_prepare_pages = [&](GCSANNPhase phase, uint32_t count) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_prepare_pages += count;
         else
             convergence_io_prepare_pages += count;
     };
-    auto add_io_submit_batch = [&](UMANNPhase phase) {
-        if (phase == UMANNPhase::Approach)
+    auto add_io_submit_batch = [&](GCSANNPhase phase) {
+        if (phase == GCSANNPhase::Approach)
             approach_io_submit_batches++;
         else
             convergence_io_submit_batches++;
     };
-    auto add_cache_hits = [&](UMANNPhase phase, uint32_t count) {
-        if (phase == UMANNPhase::Approach)
+    auto add_cache_hits = [&](GCSANNPhase phase, uint32_t count) {
+        if (phase == GCSANNPhase::Approach)
             approach_cache_hits += count;
         else
             convergence_cache_hits += count;
@@ -1132,6 +1134,75 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         } else if (ctx == P1Context::OnlyCached) {
             p1_only_cached_nhood_us += us;
         }
+    };
+    auto collect_candidate_pages = [&](size_t limit) {
+        std::vector<uint32_t> pages;
+        tsl::robin_set<uint32_t> seen_pages;
+        pages.reserve(limit);
+        seen_pages.reserve(limit * 2 + 1);
+        for (size_t i = retset.current_position(); i < retset.size(); i++) {
+            const Neighbor &nbr = retset[i];
+            if (nbr.expanded) continue;
+            uint32_t pageID = static_cast<uint32_t>(nbr.id / _megaNode_capacity);
+            if (visitedPages.find(pageID) != visitedPages.end()) continue;
+            if (!seen_pages.insert(pageID).second) continue;
+            pages.push_back(pageID);
+            if (pages.size() >= limit) break;
+        }
+        return pages;
+    };
+    auto filter_cold_pages = [&](const std::vector<uint32_t> &pages) {
+        std::vector<uint32_t> cold_pages;
+        cold_pages.reserve(pages.size());
+        for (uint32_t pageID : pages) {
+            if (!is_page_cached(pageID)) {
+                cold_pages.push_back(pageID);
+            }
+        }
+        return cold_pages;
+    };
+    auto count_intersection = [](const std::vector<uint32_t> &left, const std::vector<uint32_t> &right) {
+        tsl::robin_set<uint32_t> left_set;
+        left_set.reserve(left.size() * 2 + 1);
+        for (uint32_t value : left) {
+            left_set.insert(value);
+        }
+        uint32_t count = 0;
+        for (uint32_t value : right) {
+            if (left_set.find(value) != left_set.end()) {
+                count++;
+            }
+        }
+        return count;
+    };
+    auto collect_lab62_candidate_sequence = [&](bool round_look_ahead_mode) {
+        std::vector<std::pair<uint32_t, uint32_t>> seq;
+        const size_t scan_end =
+            round_look_ahead_mode ? retset.size() : std::min(static_cast<size_t>(l_search), retset.size());
+        seq.reserve(scan_end > retset.current_position() ? scan_end - retset.current_position() : 0);
+        for (size_t i = retset.current_position(); i < scan_end; i++) {
+            const Neighbor &nbr = retset[i];
+            if (nbr.expanded) continue;
+            uint32_t pageID = static_cast<uint32_t>(nbr.id / _megaNode_capacity);
+            if (visitedPages.find(pageID) != visitedPages.end()) continue;
+            if (round_look_ahead_mode && !is_page_cached(pageID)) continue;
+            seq.emplace_back(static_cast<uint32_t>(nbr.id), pageID);
+        }
+        return seq;
+    };
+    auto select_lab62_distinct_pages = [](const std::vector<std::pair<uint32_t, uint32_t>> &seq, size_t start,
+                                          size_t limit) {
+        std::vector<uint32_t> pages;
+        tsl::robin_set<uint32_t> seen_pages;
+        pages.reserve(limit);
+        seen_pages.reserve(limit * 2 + 1);
+        for (size_t i = start; i < seq.size(); i++) {
+            uint32_t pageID = seq[i].second;
+            if (!seen_pages.insert(pageID).second) continue;
+            pages.push_back(pageID);
+            if (pages.size() >= limit) break;
+        }
+        return pages;
     };
 
     // Pre-allocated buffer for neighbor filtering (reused across lambda calls)
@@ -1505,7 +1576,11 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
     // Entries L..2L-1 serve as overflow for Step 3 cached page processing during IO wait.
     while (retset.current_position() < l_search)
     {
-        UMANNPhase round_phase = convergence_phase_start ? UMANNPhase::Convergence : UMANNPhase::Approach;
+        GCSANNPhase round_phase = convergence_phase_start ? GCSANNPhase::Convergence : GCSANNPhase::Approach;
+        bool lab42_record_round = false;
+        bool lab42_round_look_ahead_mode = false;
+        bool lab42_round_convergence_phase = false;
+        std::vector<uint32_t> lab42_pre_candidate_pages;
         pages_to_read.clear();
         cached_pages.clear();
 
@@ -1552,6 +1627,28 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         // ========================================
         // SELECTION
         // ========================================
+        if (top_delete_trace != nullptr) {
+            const size_t lab62_beam_width =
+                std::max<size_t>(1, std::min(current_beam_width, static_cast<size_t>(l_search)));
+            auto lab62_seq = collect_lab62_candidate_sequence(look_ahead_mode);
+            if (!lab62_seq.empty()) {
+                TopDeletePageNavigationRound round;
+                round.round_id = hops;
+                round.look_ahead_mode = look_ahead_mode;
+                round.convergence_phase = convergence_phase_start;
+                round.beam_width = static_cast<uint32_t>(lab62_beam_width);
+                round.top_vector_id = lab62_seq[0].first;
+                round.top_page_id = lab62_seq[0].second;
+                round.original_selected_pages = select_lab62_distinct_pages(lab62_seq, 0, lab62_beam_width);
+                round.after_delete_selected_pages = select_lab62_distinct_pages(lab62_seq, 1, lab62_beam_width);
+                round.hit_top_page_after_delete =
+                    std::find(round.after_delete_selected_pages.begin(), round.after_delete_selected_pages.end(),
+                              round.top_page_id) != round.after_delete_selected_pages.end();
+                round.after_delete_insufficient = round.after_delete_selected_pages.size() < lab62_beam_width;
+                top_delete_trace->rounds.push_back(std::move(round));
+            }
+        }
+
         uint32_t new_first_skipped = UINT32_MAX;
 
         if (look_ahead_mode) {
@@ -1816,6 +1913,13 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
                 add_tail_io_us(round_phase, wait_delta_us);
                 add_io_flight_us(round_phase, flight_delta_us);
 
+                if (cold_stability_trace != nullptr) {
+                    lab42_record_round = true;
+                    lab42_round_look_ahead_mode = look_ahead_mode;
+                    lab42_round_convergence_phase = convergence_phase_start;
+                    lab42_pre_candidate_pages = collect_candidate_pages(static_cast<size_t>(l_search));
+                }
+
                 // 7. Process disk pages: defer full vectors to next iteration, process neighbors now
                 auto uncached_proc_start = std::chrono::high_resolution_clock::now();
                 for (auto it = completed_io_map.begin(); it != completed_io_map.end(); ) {
@@ -1963,7 +2067,42 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
             convergence_trigger_hop = hops + 1;
         }
 
-        if (round_phase == UMANNPhase::Approach)
+        if (cold_stability_trace != nullptr && lab42_record_round) {
+            size_t next_beam_width = current_beam_width;
+            if (convergence_phase_start) {
+                if (!convergence_beam_initialized) {
+                    next_beam_width = std::min(static_cast<size_t>(l_search * beamwidth_spike_ratio), static_cast<size_t>(l_search));
+                } else {
+                    next_beam_width =
+                        std::max(static_cast<size_t>(current_beam_width * beam_decay_ratio), static_cast<size_t>(search_beam_width));
+                }
+            }
+            next_beam_width = std::max<size_t>(1, std::min(next_beam_width, static_cast<size_t>(l_search)));
+
+            ColdPageStabilityRound round;
+            round.round_id = hops;
+            round.look_ahead_mode = lab42_round_look_ahead_mode;
+            round.convergence_phase = lab42_round_convergence_phase;
+            round.next_beam_width = static_cast<uint32_t>(next_beam_width);
+
+            const size_t pre_count = std::min(next_beam_width, lab42_pre_candidate_pages.size());
+            round.pre_candidate_pages.assign(lab42_pre_candidate_pages.begin(),
+                                             lab42_pre_candidate_pages.begin() + pre_count);
+            round.pre_cold_pages = filter_cold_pages(round.pre_candidate_pages);
+
+            round.post_candidate_pages = collect_candidate_pages(next_beam_width);
+            round.post_cold_pages = filter_cold_pages(round.post_candidate_pages);
+            round.cold_intersection_count = count_intersection(round.pre_cold_pages, round.post_cold_pages);
+            round.skipped_empty_c1 = round.post_cold_pages.empty();
+            round.cold_stability = round.skipped_empty_c1
+                                       ? 0.0f
+                                       : static_cast<float>(round.cold_intersection_count) /
+                                             static_cast<float>(round.post_cold_pages.size());
+
+            cold_stability_trace->rounds.push_back(std::move(round));
+        }
+
+        if (round_phase == GCSANNPhase::Approach)
             approach_hops++;
         else
             convergence_hops++;
@@ -2089,7 +2228,7 @@ void PQFlashIndexLAANN<T, LabelT>::laann_search(const T *query, const uint64_t k
         stats->p1_post_io_nhood_us = p1_post_io_nhood_us;
         stats->p1_only_cached_nhood_us = p1_only_cached_nhood_us;
         stats->p1_after_io_done_us = p1_post_io_nhood_us;
-        // Lab4 definition aligned with the UMANN pipeline figure: P1 is the
+        // Lab4 definition aligned with the GCSANN pipeline figure: P1 is the
         // current-round high-priority CPU task overlapped with in-flight I/O.
         // Selection, only-cached rounds, and post-I/O result processing are
         // reported separately and are not included in P1_total.
