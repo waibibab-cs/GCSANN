@@ -1,4 +1,63 @@
-# LAANN
+# GCSANN: GPU-Driven LAANN Baseline
+
+> This branch freezes the engineering baseline used before adding new research
+> optimizations. Branch: `baseline/laann-gpu-driven-search`.
+
+## 当前版本是什么
+
+该分支将原始CPU主导的LAANN在线检索迁移为**GPU主导检索**，目标是提供后续创新实验的稳定baseline，而不是引入新的检索策略。
+
+- CPU对整批查询只启动一次persistent CUDA kernel。
+- 一个32线程CTA（一个warp）固定负责一个查询。
+- PQ距离、导航、候选维护、冷热页判断、邻居扩展、全精度重排和终止判断均在GPU执行。
+- PQ code、导航图和热页面常驻GPU显存。
+- GPU通过mapped pinned request queue发布冷页请求。
+- 三个主要CPU worker只负责请求转发、`O_DIRECT + io_uring`和批量H2D/event完成通知。
+- SSD页面先DMA到连续pinned host staging，再通过`cudaMemcpyAsync`批量进入GPU；当前不是GDS或SSD直达GPU。
+- 查询等待冷页时保留LAANN原有的热页提前扩展和deferred full-precision pass。
+- 该baseline不包含跨查询CTA接管、查询配对、预测预取、自适应调度或新的缓存策略。
+
+核心实现位于：
+
+```text
+apps/gpu_laann_search_m1.cpp
+src/gpu_laann_search_m0.cu
+include/gpu_laann_io_bridge.h
+lab11/CMakeLists.txt
+```
+
+## 构建
+
+```bash
+cmake -S lab11 -B build-lab11 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-lab11 --target gpu_laann_search_m1 -j 8
+```
+
+本机完整运行入口为：
+
+```bash
+NUMA_NODE=0 QUERY_COUNT=10000 IO_QUEUE_DEPTH=512 \
+  /home/dongmingzhe/anns_project/scripts/run_lab11_gpu_search_m1.sh
+```
+
+默认实验使用物理GPU1、PCI地址`0000:02:00.0`对应的PCIe 3.0 x4 SSD、SIFT100M/PQ20，并以`numactl --cpunodebind=0 --membind=0`绑定SSD和GPU所在的NUMA node 0。
+
+## 冻结baseline测试结果
+
+测试配置：SIFT100M public 10K queries、`L=60`、`W=5`、`nav_L=100`、`topk=25`、4096个GPU热页、io_uring QD=512、3个主要CPU worker。每组均为一次persistent kernel launch。
+
+| Run | QPS | Recall@10 | Search time | Effective SSD bandwidth | Pages read |
+|---|---:|---:|---:|---:|---:|
+| 1 | 5552.772 | 90.340% | 1.800902 s | 1.32406 GiB/s | 625083 |
+| 2 | 5524.960 | 90.340% | 1.809968 s | 1.31743 GiB/s | 625083 |
+| 3 | 5621.665 | 90.340% | 1.778832 s | 1.34049 GiB/s | 625083 |
+| Mean | **5566.466** | **90.340%** | **1.796567 s** | **1.32733 GiB/s** | **625083** |
+
+三次运行的Recall、读取页数和H2D批次数完全一致；QPS总体标准差为40.650。平均每查询读取62.5083个4 KiB页；共执行33919次H2D，每批平均18.4287页、最大30页。
+
+该结果是后续创新版本的固定对照点。创新开发应从`main`继续，并同时报告相对于本分支的Recall、QPS、页面读取量和访问路径变化。
+
+## Original LAANN
 
 An I/O-aware disk-based approximate nearest neighbor search system that co-optimizes CPU computation and I/O access for high-throughput vector search on SSDs.
 
