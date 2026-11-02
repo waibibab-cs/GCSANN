@@ -759,12 +759,31 @@ void PQFlashIndexLAANN<T, LabelT>::load_nav_neighbors(const char *index_prefix)
     try {
         std::ifstream graph_in(nav_file, std::ios::binary);
 
-        // Read metadata: [num_sampled, nav_degree, entry_point, samples_per_page, meganode_capacity, num_total_pages]
-        // Field 5 (num_total_pages) is new — 0 means normal mode (all pages sampled).
-        // Older nav graphs without field 5 are treated as normal mode.
+        // Read metadata: [num_sampled, nav_degree, entry_point,
+        // samples_per_page, meganode_capacity, (optional) num_total_pages].
+        // Both five- and six-word headers exist in our generated indexes.
+        // Decide from the complete file size before consuming the optional
+        // word: blindly reading it shifts every edge of a legacy graph.
         uint64_t nav_metadata[6] = {0};
         graph_in.read((char*)nav_metadata, 5 * sizeof(uint64_t));
-        graph_in.read((char*)&nav_metadata[5], sizeof(uint64_t));  // 0 if not present (eof)
+        if (!graph_in) {
+            throw std::runtime_error("truncated navigation graph header");
+        }
+
+        const uint64_t expected_edges_bytes = nav_metadata[0] * nav_metadata[1] * sizeof(uint32_t);
+        const uint64_t legacy_size = 5 * sizeof(uint64_t) + expected_edges_bytes;
+        const uint64_t extended_size = 6 * sizeof(uint64_t) + expected_edges_bytes;
+        graph_in.seekg(0, std::ios::end);
+        const uint64_t file_size = static_cast<uint64_t>(graph_in.tellg());
+        graph_in.seekg(5 * sizeof(uint64_t), std::ios::beg);
+        if (file_size == extended_size) {
+            graph_in.read((char*)&nav_metadata[5], sizeof(uint64_t));
+            if (!graph_in) {
+                throw std::runtime_error("truncated extended navigation graph header");
+            }
+        } else if (file_size != legacy_size) {
+            throw std::runtime_error("navigation graph size does not match its header");
+        }
 
         uint64_t num_sampled              = nav_metadata[0];
         uint64_t nav_degree               = nav_metadata[1];

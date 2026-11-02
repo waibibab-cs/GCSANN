@@ -21,6 +21,64 @@ target_link_libraries(generate_laann_graph ${PROJECT_NAME} ${DISKANN_TOOLS_TCMAL
 add_executable(search_disk_index search_disk_index.cpp)
 target_link_libraries(search_disk_index ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
 
+# Lab11 M0: GPU writes page requests into a mapped control ring; the host only
+# executes O_DIRECT/io_uring reads and stages completed pages to GPU memory.
+# This is deliberately a separate executable so the CPU LAANN baseline remains
+# byte-for-byte untouched while the GPU path is brought up incrementally.
+if(GCSANN_BUILD_GPU_LAANN)
+    add_executable(gpu_laann_io_smoke gpu_laann_io_smoke.cpp ../src/gpu_laann_io_bridge.cu)
+    target_link_libraries(gpu_laann_io_smoke ${PROJECT_NAME} CUDA::cudart)
+    target_include_directories(gpu_laann_io_smoke PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_io_smoke PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_pq_probe gpu_laann_pq_probe.cpp ../src/gpu_laann_pq_probe.cu)
+    target_link_libraries(gpu_laann_pq_probe CUDA::cudart)
+    target_include_directories(gpu_laann_pq_probe PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_pq_probe PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_nav_probe gpu_laann_nav_probe.cpp ../src/gpu_laann_nav_probe.cu)
+    target_link_libraries(gpu_laann_nav_probe CUDA::cudart)
+    target_include_directories(gpu_laann_nav_probe PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_nav_probe PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_seed_io_m0 gpu_laann_seed_io_m0.cpp
+                   ../src/gpu_laann_io_bridge.cu ../src/gpu_laann_nav_probe.cu)
+    target_link_libraries(gpu_laann_seed_io_m0 ${PROJECT_NAME} CUDA::cudart)
+    target_include_directories(gpu_laann_seed_io_m0 PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_seed_io_m0 PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_page_probe gpu_laann_page_probe.cpp ../src/gpu_laann_page_probe.cu)
+    target_link_libraries(gpu_laann_page_probe ${PROJECT_NAME} CUDA::cudart)
+    target_include_directories(gpu_laann_page_probe PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_page_probe PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_neighbor_probe gpu_laann_neighbor_probe.cpp ../src/gpu_laann_neighbor_probe.cu ../src/linux_async_file_reader.cpp)
+    target_link_libraries(gpu_laann_neighbor_probe ${PROJECT_NAME} CUDA::cudart ${LIBURING_LIBRARY})
+    target_include_directories(gpu_laann_neighbor_probe PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_neighbor_probe PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+
+    add_executable(gpu_laann_search_m0 gpu_laann_search_m0.cpp
+                   ../src/gpu_laann_search_m0.cu ../src/gpu_laann_nav_probe.cu
+                   ../src/linux_async_file_reader.cpp)
+    target_link_libraries(gpu_laann_search_m0 ${PROJECT_NAME} CUDA::cudart ${LIBURING_LIBRARY})
+    target_include_directories(gpu_laann_search_m0 PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    set_target_properties(gpu_laann_search_m0 PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON
+        CUDA_ARCHITECTURES 80)
+endif()
+
 add_executable(lab3_page_coverage lab3_page_coverage.cpp)
 target_link_libraries(lab3_page_coverage ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
 

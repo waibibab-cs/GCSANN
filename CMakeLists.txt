@@ -19,6 +19,10 @@
 cmake_minimum_required(VERSION 3.15)
 project(diskann)
 
+# Lab11 keeps the CUDA prototype separate from the established CPU LAANN
+# executable.  Turning this off preserves the original CPU-only build.
+option(GCSANN_BUILD_GPU_LAANN "Build the Lab11 GPU-led LAANN I/O prototype" ON)
+
 # Add liburing paths for Linux (installed locally in $HOME/local)
 if(NOT MSVC)
     include_directories($ENV{HOME}/local/include)
@@ -28,6 +32,13 @@ endif()
 set(CMAKE_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(GCSANN_BUILD_GPU_LAANN)
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+endif()
 
 if(NOT MSVC)
 	set(CMAKE_CXX_COMPILER g++)
